@@ -71,6 +71,7 @@ async fn applies_custom_mod_and_script_patch_idempotently() {
     let source = manifest_source(&payloads);
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "tfg-test".into(),
         name: "TFG test patch".into(),
         version: "1".into(),
@@ -169,6 +170,7 @@ async fn rolls_back_when_a_later_operation_fails() {
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "rollback-test".into(),
         name: "rollback".into(),
         version: "1".into(),
@@ -220,6 +222,7 @@ async fn rejects_zip_path_traversal() {
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "zip-safety".into(),
         name: "zip safety".into(),
         version: "1".into(),
@@ -255,6 +258,7 @@ fn rejects_manager_metadata_and_parent_traversal_targets() {
     for destination in [".modpack-manager/hack.txt", "../escape.txt"] {
         let manifest = PatchManifest {
             schema_version: 1,
+            launcher: None,
             id: "safety".into(),
             name: "safety".into(),
             version: "1".into(),
@@ -309,6 +313,7 @@ keepMe = "yes"
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "toml-overlay".into(),
         name: "TOML overlay".into(),
         version: "1".into(),
@@ -369,6 +374,7 @@ async fn optional_patch_toml_does_not_create_missing_active_world_config() {
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "toml-optional".into(),
         name: "optional TOML".into(),
         version: "1".into(),
@@ -429,6 +435,7 @@ async fn plan_reports_only_live_drift_and_apply_preserves_matching_managed_files
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "live-diff".into(),
         name: "Live diff".into(),
         version: "1".into(),
@@ -522,6 +529,7 @@ recipes:
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "yaml-overlay".into(),
         name: "YAML overlay".into(),
         version: "1".into(),
@@ -615,6 +623,7 @@ async fn patch_snbt_resolves_level_name_and_replaces_all_rank_limits() {
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "snbt-overlay".into(),
         name: "SNBT overlay".into(),
         version: "1".into(),
@@ -694,6 +703,7 @@ fn patch_snbt_rejects_level_name_that_escapes_root() {
 
     let manifest = PatchManifest {
         schema_version: 1,
+        launcher: None,
         id: "snbt-escape".into(),
         name: "SNBT escape".into(),
         version: "1".into(),

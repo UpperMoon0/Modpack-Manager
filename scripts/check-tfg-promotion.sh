@@ -58,7 +58,17 @@ for target in metadata['targets'].values():
 PY
 fi
 
-MODPACK_MANAGER_TFG_RELEASE="$release_snapshot" cargo run --quiet -p modpackctl -- plan --tfg --target client --root "$ROOT" --json > /dev/null
-MODPACK_MANAGER_TFG_RELEASE="$release_snapshot" cargo run --quiet -p modpackctl -- plan --tfg --target server --root "$ROOT" --json > /dev/null
+MODPACK_MANAGER_TFG_RELEASE="$release_snapshot" cargo run --quiet -p modpackctl -- plan --tfg --target client --root "$ROOT" --json > "$ROOT/client-update-plan.json"
+MODPACK_MANAGER_TFG_RELEASE="$release_snapshot" cargo run --quiet -p modpackctl -- plan --tfg --target server --root "$ROOT" --json > "$ROOT/server-update-plan.json"
+"$PYTHON" - "$ROOT" <<'PYCHECK'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+release = json.loads((root / 'nstut/release.json').read_text(encoding='utf-8'))
+fresh = json.loads((root / 'fresh-install-plan.json').read_text(encoding='utf-8'))
+for target in ('client', 'server'):
+    plan = json.loads((root / f'{target}-update-plan.json').read_text(encoding='utf-8'))
+    assert plan['manifestVersion'] == fresh['version'] == release['overlayVersion'], f'{target} update diverges from fresh install'
+    assert plan['target'] == target, f'wrong target for {target} update'
+PYCHECK
 
 echo "TFG promotion smoke passed for $source_ref (fresh install, client update, server update)"
