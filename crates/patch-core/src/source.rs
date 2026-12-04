@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CACHE_CONTROL};
 use reqwest::Client;
 use std::path::{Component, Path, PathBuf};
 use url::Url;
@@ -33,7 +33,7 @@ fn http_client(source: &str) -> Result<Client> {
 
 pub async fn load_text(source: &str) -> Result<String> {
     if is_http(source) {
-        return String::from_utf8(http_bytes(source).await?).context("response is not UTF-8");
+        return String::from_utf8(http_bytes(source, false).await?).context("response is not UTF-8");
     }
 
     let path = local_source_path(source)?;
@@ -42,9 +42,17 @@ pub async fn load_text(source: &str) -> Result<String> {
         .with_context(|| format!("failed to read {}", path.display()))
 }
 
+/// Revalidate mutable release pointers; immutable artifacts remain cacheable.
+pub async fn load_text_fresh(source: &str) -> Result<String> {
+    if is_http(source) {
+        return String::from_utf8(http_bytes(source, true).await?).context("response is not UTF-8");
+    }
+    load_text(source).await
+}
+
 pub async fn load_bytes(source: &str) -> Result<Vec<u8>> {
     if is_http(source) {
-        return http_bytes(source).await;
+        return http_bytes(source, false).await;
     }
 
     let path = local_source_path(source)?;
@@ -53,10 +61,14 @@ pub async fn load_bytes(source: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("failed to read {}", path.display()))
 }
 
-async fn http_bytes(source: &str) -> Result<Vec<u8>> {
+async fn http_bytes(source: &str, revalidate: bool) -> Result<Vec<u8>> {
     for attempt in 0..4 {
         // A fresh connection also recovers intermittent TLS handshake failures.
-        let response = http_client(source)?.get(source).send().await;
+        let mut request = http_client(source)?.get(source);
+        if revalidate {
+            request = request.header(CACHE_CONTROL, "no-cache, max-age=0");
+        }
+        let response = request.send().await;
         let result = match response {
             Ok(response) => {
                 let status = response.status();

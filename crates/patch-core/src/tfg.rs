@@ -1,8 +1,8 @@
-use crate::schema::{validate_manifest, Operation, PatchManifest, Target};
-use crate::source::load_text;
+use crate::schema::{validate_manifest, LauncherRequirements, Operation, PatchManifest, Target};
+use crate::source::{load_text, load_text_fresh};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 const TFG_FORK_RELEASE: &str = "https://raw.githubusercontent.com/UpperMoon0/TFG-Modern-Fork/refs/heads/nstut/stable/nstut/release.json";
 const TFG_FORK_RAW_ROOT: &str = "https://raw.githubusercontent.com/UpperMoon0/TFG-Modern-Fork";
@@ -56,10 +56,33 @@ struct ManagedMod {
     install_targets: Vec<Target>,
 }
 
+#[derive(Debug, Deserialize)]
+struct ForkLockfile {
+    mc_versions: Vec<String>,
+    loaders: BTreeMap<String, String>,
+}
+
+fn bind_launcher_contract(manifest: &mut PatchManifest, release: &ForkRelease, lock: ForkLockfile) -> Result<()> {
+    if lock.mc_versions.len() != 1 || lock.loaders.len() != 1 {
+        bail!("TFG lockfile must declare exactly one Minecraft version and Forge loader");
+    }
+    let forge_version = lock.loaders.get("forge").context("TFG lockfile does not declare Forge")?;
+    let launcher = LauncherRequirements {
+        base_ref: release.base_ref.clone(),
+        minecraft_version: lock.mc_versions[0].clone(),
+        forge_version: forge_version.clone(),
+    };
+    if manifest.launcher.as_ref().is_some_and(|declared| declared != &launcher) {
+        bail!("TFG manifest launcher metadata differs from its immutable lockfile");
+    }
+    manifest.launcher = Some(launcher);
+    validate_manifest(manifest).context("TFG release launcher/base contract failed validation")
+}
+
 pub async fn resolve_tfg_patch() -> Result<TfgResolvedPatch> {
     let release_source = std::env::var("MODPACK_MANAGER_TFG_RELEASE")
         .unwrap_or_else(|_| TFG_FORK_RELEASE.to_owned());
-    let release_body = load_text(&release_source)
+    let release_body = load_text_fresh(&release_source)
         .await
         .context("failed to load the NsTut TFG stable release pointer")?;
     let release: ForkRelease = serde_json::from_str(&release_body)
@@ -84,7 +107,7 @@ pub async fn resolve_tfg_patch() -> Result<TfgResolvedPatch> {
     let manifest_body = load_text(&manifest_source)
         .await
         .context("failed to load the NsTut TFG fork manifest")?;
-    let manifest: PatchManifest =
+    let mut manifest: PatchManifest =
         serde_json::from_str(&manifest_body).context("NsTut TFG fork manifest is invalid JSON")?;
     validate_manifest(&manifest).context("NsTut TFG fork manifest failed validation")?;
     if manifest.version != release.overlay_version {
@@ -94,6 +117,12 @@ pub async fn resolve_tfg_patch() -> Result<TfgResolvedPatch> {
             manifest.version
         );
     }
+
+    // Bind launcher requirements to the same immutable tag as the manifest.
+    let lock_source = format!("{TFG_FORK_RAW_ROOT}/refs/tags/{}/pakku-lock.json", release.source_ref);
+    let lock_body = load_text(&lock_source).await.context("failed to load immutable TFG launcher metadata")?;
+    let lock: ForkLockfile = serde_json::from_str(&lock_body).context("invalid TFG Pakku lockfile")?;
+    bind_launcher_contract(&mut manifest, &release, lock)?;
 
     let managed_body = load_text(&managed_mods_source)
         .await
@@ -245,6 +274,7 @@ mod tests {
             id: "tfg-nstut-managed".into(),
             name: "TFG NsTut".into(),
             version: "1".into(),
+            launcher: None,
             description: String::new(),
             required_paths: vec![],
             artifacts: vec![Artifact {
@@ -321,6 +351,31 @@ mod tests {
         let mut release = fixture_release();
         release.branch.clear();
         assert!(validate_release_metadata(&release, "test release").is_err());
+    }
+
+    #[test]
+    fn lockfile_drives_future_base_and_rejects_metadata_disagreement() {
+        let mut release = fixture_release();
+        release.base_ref = "0.13.20".into();
+        release.overlay_version = "0.13.20-nstut.1".into();
+        let mut manifest: PatchManifest = serde_json::from_value(serde_json::json!({
+            "schemaVersion":1,"id":"tfg","name":"TFG","version":release.overlay_version,
+            "requiredPaths":[".nstut-tfg-base-0.13.20"],
+            "artifacts":[{"id":"base","url":"https://example.invalid/base.zip","sha256":"a".repeat(64)}],
+            "operations":[{"type":"migratePack","artifact":"base","sourceFile":"mods/old.jar",
+                "sourceSha256":"a".repeat(64),"targetFile":"mods/new.jar","targetSha256":"b".repeat(64),
+                "marker":".nstut-tfg-base-0.13.20","markerContent":"complete","targets":["client"]}]
+        })).unwrap();
+        let lock = || serde_json::from_str::<ForkLockfile>(
+            r#"{"mc_versions":["1.20.1"],"loaders":{"forge":"47.4.13"}}"#).unwrap();
+        bind_launcher_contract(&mut manifest, &release, lock()).unwrap();
+        assert_eq!(manifest.launcher.as_ref().unwrap().base_ref, "0.13.20");
+        let wrong = serde_json::from_str::<ForkLockfile>(
+            r#"{"mc_versions":["1.20.1"],"loaders":{"forge":"47.4.14"}}"#).unwrap();
+        assert!(bind_launcher_contract(&mut manifest, &release, wrong).is_err());
+        manifest.launcher = None;
+        release.base_ref = "0.13.19".into();
+        assert!(bind_launcher_contract(&mut manifest, &release, lock()).is_err());
     }
 
     #[test]

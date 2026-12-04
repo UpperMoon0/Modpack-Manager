@@ -289,6 +289,15 @@ pub fn plan_manifest(manifest: &PatchManifest, root: &Path, target: Target) -> R
         }
     }
 
+    // A new managed release can leave the same verified file bytes. Offer a
+    // metadata-only update instead of indefinitely displaying an older version.
+    if manifest.launcher.is_some() && !already_applied && items.is_empty() {
+        items.push(PlanItem {
+            kind: "recordVersion".into(),
+            path: format!(".modpack-manager/state-{}.json", target.as_str()),
+            detail: format!("Record verified release {}", manifest.version),
+        });
+    }
     if already_applied && !items.is_empty() {
         warnings.push(format!(
             "Patch {} is recorded as applied, but the live installation has {} managed change(s).",
