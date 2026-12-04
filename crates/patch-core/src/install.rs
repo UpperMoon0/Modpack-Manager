@@ -1,7 +1,7 @@
 //! Build a complete client in isolated staging, then publish a Prism instance.
 use crate::engine::{apply_fresh_manifest, ensure_no_symlink_components};
 use crate::schema::{validate_manifest, validate_launcher_contract, LauncherRequirements};
-use crate::{plan_manifest, Operation, PatchManifest, ProgressCallback, Target};
+use crate::{plan_manifest, PatchManifest, ProgressCallback, Target};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::json;
