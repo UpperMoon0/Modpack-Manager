@@ -84,11 +84,12 @@ fn bind_launcher_contract(manifest: &mut PatchManifest, release: &ForkRelease, l
             let content: serde_json::Value = serde_json::from_str(marker_content)
                 .context("invalid managed TFG base marker")?;
             if content["baseRef"].as_str() != Some(release.base_ref.as_str())
-                || expected.as_ref().is_some_and(|previous| previous != &content)
+                || expected.is_some_and(|previous: &str| previous != marker_content.as_str())
             {
                 bail!("TFG base marker contents disagree with the release or other target");
             }
-            expected = Some(content);
+            // Migration compares the shared marker byte for byte.
+            expected = Some(marker_content.as_str());
         }
     }
     Ok(())
@@ -393,6 +394,11 @@ mod tests {
         let mut duplicate = manifest.clone();
         duplicate.operations.push(server);
         assert!(bind_launcher_contract(&mut duplicate, &release, lock()).is_err());
+        let mut inconsistent = manifest.clone();
+        if let Operation::MigratePack { marker_content, .. } = &mut inconsistent.operations[1] {
+            marker_content.push(' ');
+        }
+        assert!(bind_launcher_contract(&mut inconsistent, &release, lock()).is_err());
         let mut wrong_marker = manifest.clone();
         for op in &mut wrong_marker.operations {
             if let Operation::MigratePack { marker_content, .. } = op {
