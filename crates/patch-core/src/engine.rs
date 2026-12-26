@@ -768,6 +768,9 @@ fn verify_bytes_sha256(bytes: &[u8], expected: &str) -> Result<()> {
 }
 
 fn validate_root(root: &Path, manifest: &PatchManifest, target: Target) -> Result<()> {
+    if target == Target::Server {
+        crate::schema::require_server_base(manifest)?;
+    }
     if !root.exists() {
         bail!("modpack root {} does not exist", root.display());
     }

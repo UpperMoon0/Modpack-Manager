@@ -405,6 +405,9 @@ async fn future_base_fresh_install_and_update_share_contract_and_record_exact_ve
         .await.unwrap();
     let root = std::path::Path::new(&result.minecraft_root);
     assert_eq!(result.version, "0.13.20-nstut.1");
+    assert!(plan_manifest(&manifest, root, Target::Server).is_err());
+    assert!(apply_manifest(&manifest, "fixture.json", root, Target::Server, None).await.is_err());
+    assert!(read_state(root, Target::Server).unwrap().is_none());
     assert_eq!(read_state(root, Target::Client).unwrap().unwrap().manifest_version, result.version);
     assert!(plan_manifest(&manifest, root, Target::Client).unwrap().items.is_empty());
     let mut zip = ZipArchive::new(fs::File::open(&result.archive_path).unwrap()).unwrap();

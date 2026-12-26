@@ -76,7 +76,22 @@ fn bind_launcher_contract(manifest: &mut PatchManifest, release: &ForkRelease, l
         bail!("TFG manifest launcher metadata differs from its immutable lockfile");
     }
     manifest.launcher = Some(launcher);
-    validate_manifest(manifest).context("TFG release launcher/base contract failed validation")
+    validate_manifest(manifest).context("TFG release launcher/base contract failed validation")?;
+    crate::schema::require_server_base(manifest)?;
+    let mut expected = None;
+    for op in &manifest.operations {
+        if let Operation::MigratePack { marker_content, .. } = op {
+            let content: serde_json::Value = serde_json::from_str(marker_content)
+                .context("invalid managed TFG base marker")?;
+            if content["baseRef"].as_str() != Some(release.base_ref.as_str())
+                || expected.as_ref().is_some_and(|previous| previous != &content)
+            {
+                bail!("TFG base marker contents disagree with the release or other target");
+            }
+            expected = Some(content);
+        }
+    }
+    Ok(())
 }
 
 pub async fn resolve_tfg_patch() -> Result<TfgResolvedPatch> {
@@ -364,11 +379,27 @@ mod tests {
             "artifacts":[{"id":"base","url":"https://example.invalid/base.zip","sha256":"a".repeat(64)}],
             "operations":[{"type":"migratePack","artifact":"base","sourceFile":"mods/old.jar",
                 "sourceSha256":"a".repeat(64),"targetFile":"mods/new.jar","targetSha256":"b".repeat(64),
-                "marker":".nstut-tfg-base-0.13.20","markerContent":"complete","targets":["client"]}]
+                "marker":".nstut-tfg-base-0.13.20","markerContent":r#"{"baseRef":"0.13.20"}"#,"targets":["client"]}]
         })).unwrap();
         let lock = || serde_json::from_str::<ForkLockfile>(
             r#"{"mc_versions":["1.20.1"],"loaders":{"forge":"47.4.13"}}"#).unwrap();
+        assert!(bind_launcher_contract(&mut manifest, &release, lock()).is_err());
+        let mut server = manifest.operations[0].clone();
+        if let Operation::MigratePack { targets, .. } = &mut server {
+            *targets = vec![Target::Server];
+        }
+        manifest.operations.push(server.clone());
         bind_launcher_contract(&mut manifest, &release, lock()).unwrap();
+        let mut duplicate = manifest.clone();
+        duplicate.operations.push(server);
+        assert!(bind_launcher_contract(&mut duplicate, &release, lock()).is_err());
+        let mut wrong_marker = manifest.clone();
+        for op in &mut wrong_marker.operations {
+            if let Operation::MigratePack { marker_content, .. } = op {
+                *marker_content = r#"{"baseRef":"0.13.19"}"#.into();
+            }
+        }
+        assert!(bind_launcher_contract(&mut wrong_marker, &release, lock()).is_err());
         assert_eq!(manifest.launcher.as_ref().unwrap().base_ref, "0.13.20");
         let wrong = serde_json::from_str::<ForkLockfile>(
             r#"{"mc_versions":["1.20.1"],"loaders":{"forge":"47.4.14"}}"#).unwrap();

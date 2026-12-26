@@ -73,7 +73,8 @@ async fn http_bytes(source: &str, revalidate: bool) -> Result<Vec<u8>> {
             Ok(response) => {
                 let status = response.status();
                 if !status.is_success() && status.as_u16() != 429 && !status.is_server_error() {
-                    return Err(response.error_for_status().unwrap_err().into());
+                    response.error_for_status_ref()?;
+                    bail!("unexpected HTTP status {status} while downloading release data");
                 }
                 match response.error_for_status() {
                     Ok(response) => response.bytes().await.map(|b| b.to_vec()),
@@ -142,4 +143,25 @@ fn local_source_path(source: &str) -> Result<PathBuf> {
         bail!("unsupported source scheme in {source:?}");
     }
     Ok(PathBuf::from(source))
+}
+
+#[tokio::test]
+async fn fresh_pointer_rejects_unusable_redirect_and_not_modified() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    for status in ["302 Found", "304 Not Modified"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/release.json", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let headers = BufReader::new(&socket).lines().map(|line| line.unwrap())
+                .take_while(|line| !line.is_empty()).collect::<Vec<_>>();
+            write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n").unwrap();
+            assert!(headers.iter().any(|h| h.eq_ignore_ascii_case("cache-control: no-cache, max-age=0")));
+        });
+        let error = load_text_fresh(&url).await.unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains(status));
+    }
 }

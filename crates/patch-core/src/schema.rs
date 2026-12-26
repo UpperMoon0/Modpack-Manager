@@ -337,6 +337,17 @@ pub fn validate_manifest(manifest: &PatchManifest) -> Result<()> {
     Ok(())
 }
 
+// Standalone client manifests need no server payload. Managed releases and
+// server operations must additionally prove that a server base exists.
+pub(crate) fn require_server_base(manifest: &PatchManifest) -> Result<()> {
+    if manifest.launcher.is_some() && !manifest.operations.iter().any(|op| {
+        op.applies_to(Target::Server) && matches!(op, Operation::MigratePack { .. })
+    }) {
+        bail!("TFG release is missing its server base");
+    }
+    Ok(())
+}
+
 /// The managed profile cannot migrate arbitrary launcher runtimes. New pack
 /// bases are supported automatically if the runtime and complete base match.
 pub(crate) fn validate_launcher_contract(
@@ -369,11 +380,12 @@ pub(crate) fn validate_launcher_contract(
     {
         bail!("TFG release requires exactly one complete client base matching its version marker");
     }
-    if manifest.operations.iter().any(|op| matches!(op,
-        Operation::MigratePack { marker: found, .. }
-            if op.applies_to(Target::Server) && found != &marker))
-    {
-        bail!("TFG server migration does not match the release base");
+    let mut server_bases = manifest.operations.iter().filter_map(|op| match op {
+        Operation::MigratePack { marker, .. } if op.applies_to(Target::Server) => Some(marker),
+        _ => None,
+    });
+    if server_bases.next().is_some_and(|found| found != &marker) || server_bases.next().is_some() {
+        bail!("TFG server migration must be unique and match the release base");
     }
     Ok(())
 }
