@@ -1,0 +1,4 @@
+# These manifests are written with LF by Tauri or the release preparation script.
+/src-tauri/Cargo.toml text eol=lf
+/src-tauri/tauri.conf.json text eol=lf
+/package.json text eol=lf
