@@ -145,6 +145,7 @@ fn local_source_path(source: &str) -> Result<PathBuf> {
     Ok(PathBuf::from(source))
 }
 
+#[cfg(test)]
 #[tokio::test]
 async fn fresh_pointer_rejects_unusable_redirect_and_not_modified() {
     use std::io::{BufRead, BufReader, Write};
