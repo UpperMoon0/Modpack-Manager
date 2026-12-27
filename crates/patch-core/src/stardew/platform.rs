@@ -63,7 +63,9 @@ fn product_version(bytes: &[u8]) -> Option<String> {
     let table = pe.get(24 + word(pe, 20)?..)?;
     let section = table
         .get(..word(pe, 6)? * 40)?
-        .chunks_exact(40)
+        .as_chunks::<40>()
+        .0
+        .iter()
         .find(|entry| entry.starts_with(b".rsrc\0\0\0"))?;
     let resources = bytes
         .get(dword(section, 20)?..)?
@@ -89,8 +91,10 @@ fn product_version(bytes: &[u8]) -> Option<String> {
     let text = resources.get(start..end)?.strip_suffix(&[0, 0])?;
     let value = String::from_utf16(
         &text
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
             .collect::<Vec<_>>(),
     )
     .ok()?;
@@ -199,7 +203,9 @@ mod tests {
         image[130] = 10;
         image[132] = 1;
         for (slot, unit) in image[134..]
-            .chunks_exact_mut(2)
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
             .zip("ProductVersion\u{0}4.5.2+abc\0".encode_utf16())
         {
             slot.copy_from_slice(&unit.to_le_bytes());

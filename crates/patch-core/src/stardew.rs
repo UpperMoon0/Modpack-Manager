@@ -278,14 +278,11 @@ pub async fn resolve(root: &Path) -> Result<Pack> {
 }
 
 fn same_folder(actual: &Path, expected: &Path) -> bool {
-    if actual == expected {
-        return true;
-    }
     #[cfg(windows)]
-    if let (Ok(a), Ok(b)) = (actual.canonicalize(), expected.canonicalize()) {
-        return a == b;
+    if actual != expected {
+        return matches!((actual.canonicalize(),expected.canonicalize()), (Ok(a),Ok(b)) if a==b);
     }
-    false
+    actual == expected
 }
 
 fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
