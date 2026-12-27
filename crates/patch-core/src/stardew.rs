@@ -1,0 +1,640 @@
+//! Plan and apply a verified Stardew release without modifying saves.
+mod platform;
+mod transaction;
+use transaction::{change, commit, Changes};
+mod channel;
+use anyhow::{ensure, Context, Result};
+pub use channel::{latest, Pack};
+use fs2::FileExt;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{Cursor, Read, Seek},
+    path::{Path, PathBuf},
+};
+use zip::ZipArchive;
+
+const ART: &str = "[CP] Portrait Anime Mods OhoDavi";
+const LOADER: &str = if cfg!(windows) {
+    "StardewModdingAPI.exe"
+} else {
+    "StardewModdingAPI"
+};
+const MODS: [(&str, &str, &str); 4] = [
+    (
+        "ContentPatcher",
+        "Pathoschild.ContentPatcher",
+        "Content Patcher",
+    ),
+    (ART, "OhoDavi.SDVAnimeP", "OhoDavi portraits"),
+    (
+        "[CP] Penny Modified",
+        "NsTut.PennyPortraitOverride",
+        "Penny portraits & sprites",
+    ),
+    ("NsTut.Automation", "NsTut.Automation", "Simple Logistics"),
+];
+
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StardewPlan {
+    pub version: String,
+    pub components: Vec<Component>,
+    pub changes: usize,
+    pub fingerprint: String,
+    pub backup: Option<PathBuf>,
+    pub launcher: PathBuf,
+}
+#[derive(Serialize, Debug)]
+pub struct Component {
+    name: String,
+    installed: Option<String>,
+    target: String,
+    changes: usize,
+}
+
+fn hash(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+fn read_entry<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    let entry = archive
+        .by_name(name)
+        .with_context(|| format!("Missing {name}"))?;
+    ensure!(entry.size() <= limit, "Oversized {name}");
+    let mut data = Vec::new();
+    entry.take(limit + 1).read_to_end(&mut data)?;
+    ensure!(data.len() as u64 <= limit, "Oversized {name}");
+    Ok(data)
+}
+
+fn checked(root: &Path, rel: &Path) -> Result<PathBuf> {
+    let mut path = root.to_owned();
+    for part in std::iter::once(None).chain(rel.components().map(Some)) {
+        if let Some(part) = part {
+            ensure!(
+                matches!(part, std::path::Component::Normal(_)),
+                "Unsafe pack path"
+            );
+            path.push(part);
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(m) => {
+                ensure!(!m.is_symlink(), "Refusing link {}", path.display());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    ensure!(
+                        m.file_attributes() & 0x400 == 0,
+                        "Refusing reparse point {}",
+                        path.display()
+                    );
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(root.join(rel))
+}
+
+fn validate(root: &Path) -> Result<()> {
+    ensure!(
+        cfg!(windows) || cfg!(target_os = "linux"),
+        "Stardew packs currently support Windows and Linux"
+    );
+    ensure!(
+        root.is_absolute() && root.is_dir() && !root.symlink_metadata()?.is_symlink(),
+        "Select the actual Stardew Valley installation folder"
+    );
+    for name in [
+        "Stardew Valley.dll",
+        "Stardew Valley.deps.json",
+        "Stardew Valley.runtimeconfig.json",
+        if cfg!(windows) {
+            "Stardew Valley.exe"
+        } else {
+            "Stardew Valley"
+        },
+    ] {
+        let path = checked(root, Path::new(name))?;
+        ensure!(
+            path.is_file() && path.metadata()?.len() > 0,
+            "Select the Stardew Valley game folder, not Mods. Missing {name}"
+        );
+    }
+    ensure!(
+        checked(root, Path::new("Content"))?.is_dir(),
+        "Game Content folder is missing"
+    );
+    platform::validate_game(root)
+}
+
+type Files = BTreeMap<PathBuf, Vec<u8>>;
+fn private_files(archive: &[u8], expected: &str) -> Result<Files> {
+    let file = Cursor::new(archive);
+    ensure!(archive.len() <= 64 * 1024 * 1024, "Unexpected pack size");
+    let mut zip = ZipArchive::new(file)?;
+    let index = read_entry(&mut zip, "files.json", 65536)?;
+    ensure!(
+        hash(&index) == expected,
+        "This is not the verified Stardew pack."
+    );
+    let files: BTreeMap<String, String> = serde_json::from_slice(&index)?;
+    let mut result = Files::new();
+    for (name, sha) in files {
+        let rel = Path::new(&name);
+        ensure!(
+            MODS[..3]
+                .iter()
+                .any(|(folder, ..)| rel.starts_with(Path::new("Mods").join(folder)))
+                && rel
+                    .components()
+                    .all(|p| matches!(p, std::path::Component::Normal(_)))
+                && !name.contains([':', '\\']),
+            "Unexpected local file"
+        );
+        let bytes = read_entry(&mut zip, &name, 4000000)?;
+        ensure!(hash(&bytes) == sha, "Checksum mismatch for {name}");
+        result.insert(rel.into(), bytes);
+    }
+    Ok(result)
+}
+
+fn payload(loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
+    let mut result = private_files(&pack.archive, &pack.local_index)?;
+    let mut logistics = ZipArchive::new(Cursor::new(pack.logistics.as_slice()))?;
+    for name in ["manifest.json", "NsTut.Automation.dll"] {
+        let rel = format!("NsTut.Automation/{name}");
+        result.insert(
+            Path::new("Mods").join(&rel),
+            read_entry(&mut logistics, &rel, 16000000)?,
+        );
+    }
+    for (i, (folder, id, ..)) in MODS.iter().enumerate() {
+        let bytes = result
+            .get(&Path::new("Mods").join(folder).join("manifest.json"))
+            .context("Missing mod manifest")?;
+        let found: Manifest =
+            json5::from_str(std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}'))?;
+        ensure!(
+            found.id == *id && found.version == pack.versions[i + 1],
+            "Wrong mod or version in {folder}"
+        );
+    }
+    if loader {
+        let bytes = pack.installer.as_slice();
+        let smapi = &pack.versions[0];
+        let platform = if cfg!(windows) { "windows" } else { "linux" };
+        let mut installer = ZipArchive::new(Cursor::new(bytes))?;
+        let bundle = read_entry(
+            &mut installer,
+            &format!("SMAPI {smapi} installer/internal/{platform}/install.dat"),
+            32000000,
+        )?;
+        let mut inner = ZipArchive::new(Cursor::new(bundle))?;
+        let paths: Vec<_> = inner
+            .file_names()
+            .filter(|n| !n.ends_with('/'))
+            .map(String::from)
+            .collect();
+        for path in paths {
+            let data = read_entry(&mut inner, &path, 32000000)?;
+            if path == "unix-launcher.sh" {
+                platform::linux_launcher(root, &data, &mut result)?;
+            } else {
+                result.insert(path.into(), data);
+            }
+        }
+        result.insert(
+            "StardewModdingAPI.deps.json".into(),
+            fs::read(root.join("Stardew Valley.deps.json"))?,
+        );
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    #[serde(rename = "UniqueID", alias = "UniqueId")]
+    id: String,
+    #[serde(rename = "Version")]
+    version: String,
+}
+fn manifest(path: &Path) -> Result<Manifest> {
+    ensure!(
+        fs::metadata(path)?.len() < 1024 * 1024,
+        "Oversized mod manifest"
+    );
+    let text = fs::read_to_string(path)?;
+    json5::from_str(text.trim_start_matches('\u{feff}'))
+        .with_context(|| format!("Invalid mod manifest at {}", path.display()))
+}
+fn version(v: &str) -> Result<[u32; 3]> {
+    let mut parts = v.split('.');
+    let mut result = [0; 3];
+    for n in &mut result {
+        *n = parts.next().context("Incomplete version")?.parse()?;
+    }
+    ensure!(parts.next().is_none(), "Unrecognized version {v}");
+    Ok(result)
+}
+
+const BUNDLED: [(&str, &str); 2] = [
+    ("ConsoleCommands", "SMAPI.ConsoleCommands"),
+    ("SaveBackup", "SMAPI.SaveBackup"),
+];
+
+fn inspect_bundled(root: &Path, target: &str) -> Result<()> {
+    for (folder, id) in BUNDLED {
+        let dir = checked(root, &Path::new("Mods").join(folder))?;
+        if dir.exists() && fs::read_dir(&dir)?.next().is_some() {
+            let path = checked(&dir, Path::new("manifest.json"))?;
+            let current = manifest(&path).with_context(|| {
+                format!("Cannot identify the existing mod at {}", dir.display())
+            })?;
+            ensure!(
+                current.id.eq_ignore_ascii_case(id),
+                "Another mod uses Mods/{folder}"
+            );
+            ensure!(
+                version(&current.version)? <= version(target)?,
+                "Refusing to downgrade {id}"
+            );
+        }
+    }
+    Ok(())
+}
+
+pub async fn resolve(root: &Path) -> Result<Pack> {
+    validate(root)?;
+    channel::resolve().await
+}
+
+fn same_folder(actual: &Path, expected: &Path) -> bool {
+    #[cfg(windows)]
+    if actual != expected {
+        return matches!((actual.canonicalize(),expected.canonicalize()), (Ok(a),Ok(b)) if a==b);
+    }
+    actual == expected
+}
+
+fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
+    validate(root)?;
+    let installed = platform::loader_version(root)?;
+    let install_loader = match installed.as_deref() {
+        None => true,
+        Some(v) => version(v)? <= version(&pack.versions[0])?,
+    };
+    if install_loader {
+        inspect_bundled(root, &pack.versions[0])?;
+    } else {
+        // Don't mix files from the pinned installer into a newer runtime.
+        for name in [
+            LOADER,
+            "StardewModdingAPI.deps.json",
+            "StardewModdingAPI.runtimeconfig.json",
+            "smapi-internal/SMAPI.Toolkit.dll",
+            "smapi-internal/Mono.Cecil.dll",
+            "smapi-internal/0Harmony.dll",
+            "smapi-internal/config.json",
+        ] {
+            let path = checked(root, Path::new(name))?;
+            ensure!(
+                path.is_file() && path.metadata()?.len() > 0,
+                "Repair your newer SMAPI installation first. Missing or empty {name}"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for name in [LOADER, "StardewValley"] {
+                let path = checked(root, Path::new(name))?;
+                ensure!(
+                    path.metadata()?.permissions().mode() & 0o100 != 0,
+                    "Repair your newer SMAPI installation. {name} is not executable"
+                );
+            }
+            ensure!(
+                fs::read_to_string(root.join("StardewValley"))?.contains("StardewModdingAPI"),
+                "Restore your newer SMAPI launcher first"
+            );
+        }
+    }
+    let mods = checked(root, Path::new("Mods"))?;
+    if mods.exists() {
+        ensure!(mods.is_dir(), "Mods must be a directory");
+        for item in walkdir::WalkDir::new(&mods)
+            .max_depth(12)
+            .into_iter()
+            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        {
+            let entry = item?;
+            if !entry.file_name().eq_ignore_ascii_case("manifest.json") {
+                continue;
+            }
+            let path = checked(root, entry.path().strip_prefix(root)?)?;
+            if let Ok(found) = manifest(&path) {
+                for (folder, id) in MODS
+                    .iter()
+                    .map(|&(f, id, _)| (f, id))
+                    .chain(BUNDLED.into_iter().filter(|_| install_loader))
+                {
+                    if found.id.eq_ignore_ascii_case(id) {
+                        ensure!(
+                            same_folder(path.parent().context("Missing mod folder")?,&mods.join(folder)),
+                            "{id} is already installed in {}. Move it to Mods/{folder} to avoid duplicates.",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let mut components = vec![Component {
+        name: "SMAPI".into(),
+        installed,
+        target: if install_loader {
+            pack.versions[0].clone()
+        } else {
+            "Keep".into()
+        },
+        changes: 0,
+    }];
+    for (i, (folder, id, name)) in MODS.into_iter().enumerate() {
+        let target = pack.versions[i + 1].as_str();
+        let path = checked(root, &Path::new("Mods").join(folder).join("manifest.json"))?;
+        let installed = if path.exists() {
+            let current = manifest(&path)?;
+            ensure!(
+                current.id.eq_ignore_ascii_case(id),
+                "Another mod uses Mods/{folder}"
+            );
+            ensure!(
+                version(&current.version)? <= version(target)?,
+                "{name} {} is newer than {target}. Refusing to downgrade.",
+                current.version
+            );
+            Some(current.version)
+        } else {
+            None
+        };
+        components.push(Component {
+            name: name.into(),
+            installed,
+            target: target.into(),
+            changes: 0,
+        });
+    }
+    let mut changes = Changes::new();
+    let mut fingerprint = Sha256::new();
+    fingerprint.update(root.as_os_str().as_encoded_bytes());
+    fingerprint.update(&pack.digest);
+    fingerprint.update(&pack.version);
+    for (rel, mut bytes) in payload(install_loader, root, pack)? {
+        let path = checked(root, &rel)?;
+        let previous = if path.exists() {
+            ensure!(
+                path.is_file() && path.metadata()?.len() <= 64000000,
+                "Unexpected file at {}",
+                path.display()
+            );
+            Some(fs::read(&path)?)
+        } else {
+            None
+        };
+        if rel == Path::new("Mods").join(ART).join("config.json") {
+            if let Some(old) = &previous {
+                let mut cfg: Value =
+                    serde_json::from_slice(old).context("Cannot safely merge portrait settings")?;
+                ensure!(cfg.is_object(), "Invalid portrait settings");
+                if cfg["Penny"] == "disabled" && cfg["EnableMod"] == "true" {
+                    continue;
+                }
+                cfg["Penny"] = "disabled".into();
+                cfg["EnableMod"] = "true".into();
+                bytes = serde_json::to_vec_pretty(&cfg)?;
+            }
+        }
+        let Some(edit) = change(&rel, &path, previous.as_deref(), bytes)? else {
+            continue;
+        };
+        let index = MODS
+            .iter()
+            .position(|(dir, ..)| rel.starts_with(Path::new("Mods").join(dir)))
+            .map_or(0, |i| i + 1);
+        components[index].changes += 1;
+        fingerprint.update(rel.to_string_lossy().as_bytes());
+        fingerprint.update(previous.as_deref().map(hash).unwrap_or_default());
+        fingerprint.update(hash(&edit.bytes));
+        changes.insert(rel, edit);
+    }
+    Ok((
+        StardewPlan {
+            version: pack.version.clone(),
+            components,
+            changes: changes.len(),
+            fingerprint: hex::encode(fingerprint.finalize()),
+            backup: None,
+            launcher: root.join(if cfg!(windows) {
+                LOADER
+            } else {
+                "StardewValley"
+            }),
+        },
+        changes,
+    ))
+}
+
+pub fn plan(root: &Path, pack: &Pack) -> Result<StardewPlan> {
+    Ok(inspect(root, pack)?.0)
+}
+
+pub fn apply(root: &Path, expected: &str, pack: &Pack) -> Result<StardewPlan> {
+    validate(root)?;
+    let manager = checked(root, Path::new(".modpack-manager"))?;
+    fs::create_dir_all(&manager)?;
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(checked(root, Path::new(".modpack-manager/stardew.lock"))?)?;
+    lock.try_lock_exclusive()
+        .context("Another Stardew installation is running")?;
+    let (mut review, changes) = inspect(root, pack)?;
+    ensure!(
+        review.fingerprint == expected,
+        "The release or game files changed. Review the pack again."
+    );
+    if !changes.is_empty() {
+        review.backup = Some(commit(root, changes, &manager)?);
+    }
+    Ok(review)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn unsafe_or_unrelated_roots_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(validate(dir.path()).is_err());
+        assert!(checked(dir.path(), Path::new("../file")).is_err());
+        assert!(checked(dir.path(), Path::new("missing/../file")).is_err());
+        assert!(version("0.10.0").unwrap() > version("0.9.2").unwrap());
+    }
+
+    #[test]
+    fn interrupted_commit_restores_previous_mod() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a"), b"previous").unwrap();
+        fs::write(root.join("b"), b"blocked").unwrap();
+        let mut changes = Changes::new();
+        for (name, prev) in [("a", Some(b"previous".as_slice())), ("b/file", None)] {
+            let rel = Path::new(name);
+            changes.insert(
+                rel.to_owned(),
+                change(rel, &root.join(rel), prev, b"updated".to_vec())
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert!(commit(root, changes, root).is_err());
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"previous");
+    }
+
+    #[test]
+    fn mod_folder_identity_follows_filesystem() {
+        let d = tempfile::tempdir().unwrap();
+        let actual = d.path().join("contentpatcher");
+        let expected = d.path().join("ContentPatcher");
+        fs::create_dir(&actual).unwrap();
+        assert_eq!(
+            same_folder(&actual, &expected),
+            cfg!(windows) && expected.exists()
+        );
+        assert!(!same_folder(&actual, &d.path().join("Moved")));
+    }
+
+    #[test]
+    fn bundled_mod_conflicts_block_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let folder = root.join("Mods/SaveBackup");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("manifest.json");
+        for (id, version, ok) in [
+            ("different.mod", "1.0.0", false),
+            ("SMAPI.SaveBackup", "4.6.0", false),
+            ("SMAPI.SaveBackup", "4.5.2", true),
+        ] {
+            fs::write(
+                &path,
+                serde_json::json!({"UniqueID":id,"Version":version}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(inspect_bundled(root, "4.5.2").is_ok(), ok);
+        }
+    }
+
+    #[test]
+    fn untrusted_pack_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pack.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&file).unwrap());
+        zip.start_file("files.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(br#"{"../../example":"bad"}"#).unwrap();
+        zip.finish().unwrap();
+        assert!(private_files(&fs::read(file).unwrap(), "untrusted").is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a configured broker and a game installation, read only"]
+    async fn private_profile_smoke() {
+        let game = PathBuf::from(std::env::var_os("STARDEW_GAME").unwrap());
+        let pack = channel::resolve().await.unwrap();
+        let preview = plan(&game, &pack).unwrap();
+        println!("{preview:?}");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("Content")).unwrap();
+        for name in [
+            "Stardew Valley.dll",
+            "Stardew Valley.deps.json",
+            "Stardew Valley.runtimeconfig.json",
+            if cfg!(windows) {
+                "Stardew Valley.exe"
+            } else {
+                "StardewValley"
+            },
+        ] {
+            fs::copy(game.join(name), root.join(name)).unwrap();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            fs::copy(game.join("Stardew Valley"), root.join("Stardew Valley")).unwrap();
+            let vanilla = game.join("StardewValley-original");
+            if vanilla.is_file() {
+                fs::copy(vanilla, root.join("StardewValley")).unwrap();
+            }
+        }
+        let fresh = plan(root, &pack).unwrap();
+        assert!(fresh.components.iter().all(|c| c.changes > 0));
+        apply(root, &fresh.fingerprint, &pack).unwrap();
+        assert!(root.join(LOADER).is_file());
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        let toolkit = root.join("smapi-internal/SMAPI.Toolkit.dll");
+        fs::remove_file(&toolkit).unwrap();
+        fs::write(root.join("StardewModdingAPI.dll"), []).unwrap();
+        let damage = plan(root, &pack).unwrap();
+        assert_eq!(damage.components[0].changes, 2);
+        apply(root, &damage.fingerprint, &pack).unwrap();
+        let mods = root.join("Mods");
+        let moved = mods.join("RenamedCommands");
+        fs::rename(mods.join("ConsoleCommands"), &moved).unwrap();
+        assert!(plan(root, &pack).is_err());
+        fs::rename(moved, mods.join("ConsoleCommands")).unwrap();
+        let config = mods.join(ART).join("config.json");
+        fs::write(&config, br#"{"Penny":"enabled","Alex":"disabled"}"#).unwrap();
+        fs::write(mods.join("NsTut.Automation/config.json"), b"{}").unwrap();
+        fs::write(mods.join("unrelated"), b"keep").unwrap();
+        let dll = mods.join("NsTut.Automation/NsTut.Automation.dll");
+        fs::write(&dll, b"old").unwrap();
+        let repair = plan(root, &pack).unwrap();
+        assert_eq!(repair.changes, 2);
+        fs::write(&dll, b"changed").unwrap();
+        assert!(apply(root, &repair.fingerprint, &pack).is_err());
+        let review = plan(root, &pack).unwrap();
+        let result = apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(
+            fs::read(
+                result
+                    .backup
+                    .unwrap()
+                    .join("Mods/NsTut.Automation/NsTut.Automation.dll")
+            )
+            .unwrap(),
+            b"changed"
+        );
+        let cfg: Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+        assert_eq!(cfg["Penny"], "disabled");
+        assert_eq!(cfg["Alex"], "disabled");
+        assert_eq!(fs::read(mods.join("unrelated")).unwrap(), b"keep");
+        assert_eq!(
+            fs::read(mods.join("NsTut.Automation/config.json")).unwrap(),
+            b"{}"
+        );
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+    }
+}

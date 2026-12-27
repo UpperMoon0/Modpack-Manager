@@ -10,7 +10,8 @@ import type { PatchProgress, TfgPlanResponse } from "./types";
 vi.setConfig({ testTimeout: 30_000 });
 configure({ asyncUtilTimeout: 5_000 });
 
-const mocks = vi.hoisted(() => ({ plan: vi.fn(), state: vi.fn(), apply: vi.fn(), installPlan: vi.fn(), install: vi.fn(), openFolder: vi.fn(), check: vi.fn(), open: vi.fn(), progress: null as null | ((event: { payload: PatchProgress }) => void) }));
+const mocks = vi.hoisted(() => ({ invoke: vi.fn(), plan: vi.fn(), state: vi.fn(), apply: vi.fn(), installPlan: vi.fn(), install: vi.fn(), openFolder: vi.fn(), check: vi.fn(), open: vi.fn(), progress: null as null | ((event: { payload: PatchProgress }) => void) }));
+vi.mock("@tauri-apps/api/core", () => ({invoke:mocks.invoke}));
 vi.mock("./api", () => ({tfgApi: mocks}));
 vi.mock("@tauri-apps/api/app", () => ({getVersion: async () => "1.0.9"}));
 vi.mock("@tauri-apps/api/event", () => ({listen: async (_: string, callback: typeof mocks.progress) => {mocks.progress = callback; return () => {};}}));
@@ -23,7 +24,7 @@ function plan(root = "/packs/one/.minecraft", version = "0.13.12-nstut.1", chang
 function state(version = "0.13.12-nstut.1") {return {manifestId:"tfg",manifestVersion:version,target:"client",manifestSource:"tfg://",appliedAt:"2026-10-14T13:00:00Z"};}
 function deferred<T>() {let resolve!: (value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};}
 beforeEach(() => {
- vi.clearAllMocks(); localStorage.clear(); mocks.progress=null;
+ vi.clearAllMocks(); mocks.invoke.mockReset(); mocks.open.mockReset(); mocks.check.mockReset(); localStorage.clear(); mocks.progress=null;
  mocks.plan.mockImplementation(async root => plan(root)); mocks.state.mockResolvedValue(state()); mocks.check.mockResolvedValue(null);
  Object.defineProperty(HTMLDialogElement.prototype,"showModal",{configurable:true,value:function(){this.setAttribute("open","");}});
  Object.defineProperty(HTMLDialogElement.prototype,"close",{configurable:true,value:function(){this.removeAttribute("open");}});
@@ -227,4 +228,103 @@ it("shows a finished failure state when checking the pack fails", async () => {
  await screen.findByText("Check unavailable", {selector:"strong"});
  expect(screen.queryByText("Checking…")).toBeNull();
  expect((screen.getByRole("button",{name:"Check for updates"}) as HTMLButtonElement).disabled).toBe(false);
+});
+
+describe("Stardew packs", () => {
+ it("reviews the correct target, confirms changes and keeps game groups separate after restart", async () => {
+  const root="D:/SteamLibrary/steamapps/common/Stardew Valley";
+  const result={version:"1.6.15-nstut.1",components:[
+    {name:"SMAPI", installed:null,target:"4.5.2", changes:4},
+    {name:"Simple Logistics", installed:"0.9.2",target:"0.10.0",changes:2}
+  ], changes:6, fingerprint:"checked-files", launcher:root+"/StardewModdingAPI.exe", backup:root+"/.modpack-manager/test"};
+  mocks.invoke.mockResolvedValue("1.6.15-nstut.2").mockResolvedValueOnce(root).mockResolvedValueOnce(result).mockResolvedValueOnce(result);
+  localStorage.setItem(PACKS_KEY,JSON.stringify([{root:"D:/Minecraft"}]));
+  const app=render(<App />);
+  fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
+  fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
+  await screen.findByText(root);
+  fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
+  await screen.findByText("Simple Logistics");
+  expect(mocks.invoke).toHaveBeenLastCalledWith("stardew_pack",{root,expected:null});
+  fireEvent.click(screen.getByRole("button",{name:"Install pack"}));
+  await screen.findByText("Installation complete.");
+  expect(mocks.invoke).toHaveBeenNthCalledWith(3,"stardew_pack",{root,expected:"checked-files"});
+  fireEvent.click(screen.getByRole("button",{name:"View my packs"}));
+  app.unmount();
+  render(<App />);
+  expect(within(screen.getByRole("region",{name:"Minecraft"})).getByText("TerraFirmaGreg")).toBeTruthy();
+  expect(within(screen.getByRole("region",{name:"Stardew Valley"})).getByText("Simple Logistics 0.10.0")).toBeTruthy();
+  expect(await screen.findByRole("button",{name:"Review update"})).toBeTruthy();
+  expect(mocks.plan).not.toHaveBeenCalledWith(root);
+ });
+ const sample={
+  version:"1.6.15-nstut.4",components:[{name:"Simple Logistics", installed:null,target:"0.10.0",changes:2}],
+  changes:2,fingerprint:"checked",launcher:"/game/StardewValley",backup:"/game/.modpack-manager/backup"
+ };
+ it("keeps launch and backup details after a successful install with unavailable library storage", async () => {
+  const storage=Storage.prototype.setItem;
+  const spy=vi.spyOn(Storage.prototype,"setItem").mockImplementation(function(this: Storage,key,value){
+   if (key==="modpack-manager.stardew") throw new Error("quota");
+   storage.call(this,key,value);
+  });
+  try {
+   mocks.invoke.mockResolvedValueOnce("/game").mockResolvedValueOnce(sample).mockResolvedValueOnce(sample);
+   render(<App />);
+   fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
+   fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
+   await screen.findByText("/game");
+   fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
+   fireEvent.click(await screen.findByRole("button",{name:"Install pack"}));
+   await screen.findByText("Installation complete.");
+   expect(screen.getByText(/could not save the library/)).toBeTruthy();
+   expect(screen.getByText(sample.backup)).toBeTruthy();
+   expect(screen.getByText(sample.launcher)).toBeTruthy();
+   expect(JSON.parse(localStorage.getItem(ACTIVITY_KEY)!)[0].status).toBe("success");
+   fireEvent.click(screen.getByRole("button",{name:"View my packs"}));
+   expect((screen.getByRole("button",{name:"Add pack"}) as HTMLButtonElement).disabled).toBe(false);
+  } finally { spy.mockRestore(); }
+ });
+ it("replaces only the edited folder and resets review if the folder changes", async () => {
+  const farm={root:"/old",launcher:"/old/StardewValley",version:sample.version,logistics:"0.10.0"};
+  localStorage.setItem("modpack-manager.stardew",JSON.stringify([farm,farm]));
+  mocks.invoke.mockImplementation(async cmd=>cmd==="latest_stardew"?sample.version:sample);
+  mocks.open.mockResolvedValue("/game");
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button",{name:"Check or repair"}));
+  fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
+  await screen.findByRole("button",{name:"Apply changes"});
+  fireEvent.click(screen.getByRole("button",{name:"Choose folder"}));
+  await screen.findByText(/replace the previous folder/);
+  fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Apply changes"}));
+  await screen.findByText("Installation complete.");
+  expect(JSON.parse(localStorage.getItem("modpack-manager.stardew")!)).toEqual([{...farm,root:"/game",launcher:sample.launcher}]);
+ });
+ it("blocks dialog dismissal and app restart during a commit and releases the lock on error", async () => {
+  const pending=deferred<typeof sample>();
+  const update={version:"2.0.0",close:vi.fn().mockResolvedValue(undefined),downloadAndInstall:vi.fn()};
+  mocks.check.mockResolvedValue(update);
+  mocks.invoke.mockResolvedValueOnce("/game").mockResolvedValueOnce(sample).mockReturnValueOnce(pending.promise);
+  const app=render(<App />);
+  fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
+  fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
+  await screen.findByText("/game");
+  fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
+  fireEvent.click(await screen.findByRole("button",{name:"Install pack"}));
+  const close=screen.getByRole("button",{name:"Close Add pack"}) as HTMLButtonElement;
+  expect(close.disabled).toBe(true);
+  expect(fireEvent(screen.getByRole("dialog"),new Event("cancel",{cancelable:true}))).toBe(false);
+  fireEvent.click(screen.getByRole("button",{name:/Settings/}));
+  const restart=await screen.findByRole("button",{name:"Update app and restart"}) as HTMLButtonElement;
+  expect(restart.disabled).toBe(true);
+  fireEvent.click(restart);
+  expect(update.downloadAndInstall).not.toHaveBeenCalled();
+  await act(async()=>pending.resolve({...sample,components:[]}));
+  await screen.findByText(/does not declare Simple Logistics/);
+  expect(close.disabled).toBe(false);
+  fireEvent.click(close);
+  expect(restart.disabled).toBe(false);
+  app.unmount();
+  expect(update.close).toHaveBeenCalledTimes(1);
+ });
 });

@@ -5,7 +5,7 @@ use patch_core::{
 };
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{atomic::{AtomicU8, Ordering}, Arc};
 use tauri::{AppHandle, Emitter};
 
 const TFG_SOURCE: &str = "tfg://managed/forge-1.20.1";
@@ -154,9 +154,79 @@ fn format_error(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
+// The native close button bypasses the web dialog. Serialize it with the
+// commit, including when the window closes while downloads are still pending.
+const IDLE: u8 = 0;
+const WRITING: u8 = 1;
+const CLOSING: u8 = 2;
+static INSTALL_STATE: AtomicU8 = AtomicU8::new(IDLE);
+
+struct CommitGuard;
+
+impl CommitGuard {
+    fn acquire() -> Result<Self, String> {
+        INSTALL_STATE.compare_exchange(IDLE, WRITING, Ordering::SeqCst, Ordering::SeqCst)
+            .map(|_| Self)
+            .map_err(|_| "Another installation is running or Manager is closing.".to_owned())
+    }
+}
+
+impl Drop for CommitGuard {
+    fn drop(&mut self) {
+        INSTALL_STATE.store(IDLE, Ordering::SeqCst);
+    }
+}
+
+#[tauri::command]
+async fn stardew_pack(root: PathBuf, expected: Option<String>) -> Result<patch_core::stardew::StardewPlan, String> {
+    let pack = patch_core::stardew::resolve(&root).await.map_err(format_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = expected.as_ref().map(|_| CommitGuard::acquire()).transpose()?;
+        match expected {
+            Some(fingerprint) => patch_core::stardew::apply(&root, &fingerprint, &pack),
+            None => patch_core::stardew::plan(&root, &pack),
+        }.map_err(format_error)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn latest_stardew() -> Result<String, String> {
+    patch_core::stardew::latest().await.map_err(format_error)
+}
+
+#[tauri::command]
+async fn stardew_defaults() -> Option<PathBuf> {
+    let mut libraries = Vec::new();
+    if cfg!(windows) {
+        for drive in 'C'..='Z' {
+            for dir in ["SteamLibrary", "Program Files (x86)/Steam", "Steam"] {
+                libraries.push(PathBuf::from(format!("{drive}:/{dir}")));
+            }
+        }
+    } else if let Some(home) = std::env::var_os("HOME") {
+        for dir in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"] {
+            libraries.push(PathBuf::from(&home).join(dir));
+        }
+    }
+    let game = libraries.into_iter().map(|p| p.join("steamapps/common/Stardew Valley"))
+        .find(|p| p.join("Stardew Valley.dll").is_file());
+    #[cfg(windows)]
+    let game = game.map(|p| PathBuf::from(p.to_string_lossy().replace('/', "\\")));
+    game
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main"
+                    && INSTALL_STATE.compare_exchange(IDLE, CLOSING, Ordering::SeqCst, Ordering::SeqCst) == Err(WRITING)
+                {
+                    api.prevent_close();
+                }
+            }
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -166,6 +236,9 @@ pub fn run() {
             apply_patch,
             plan_tfg_patch,
             apply_tfg_patch,
+            stardew_defaults,
+            stardew_pack,
+            latest_stardew,
             plan_tfg_install,
             install_tfg,
             open_folder,
