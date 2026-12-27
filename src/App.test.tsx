@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { PACKS_KEY, ACTIVITY_KEY } from "./library";
 import { ROOT_KEY } from "./channel";
 import type { PatchProgress, TfgPlanResponse } from "./types";
+// Accessible role queries in jsdom can take seconds on a shared single-core
+// worker. Bound each async lookup and each navigation scenario separately.
+vi.setConfig({ testTimeout: 30_000 });
+configure({ asyncUtilTimeout: 5_000 });
+
 const mocks = vi.hoisted(() => ({ plan: vi.fn(), state: vi.fn(), apply: vi.fn(), installPlan: vi.fn(), install: vi.fn(), openFolder: vi.fn(), check: vi.fn(), open: vi.fn(), progress: null as null | ((event: { payload: PatchProgress }) => void) }));
 vi.mock("./api", () => ({tfgApi: mocks}));
 vi.mock("@tauri-apps/api/app", () => ({getVersion: async () => "1.0.9"}));

@@ -27,6 +27,8 @@ pub struct PatchManifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher: Option<LauncherRequirements>,
     #[serde(default)]
     pub description: String,
     #[serde(default)]
@@ -35,6 +37,15 @@ pub struct PatchManifest {
     pub artifacts: Vec<Artifact>,
     #[serde(default)]
     pub operations: Vec<Operation>,
+}
+
+/// Launcher requirements bound to the same immutable pack as the manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LauncherRequirements {
+    pub base_ref: String,
+    pub minecraft_version: String,
+    pub forge_version: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -320,6 +331,62 @@ pub fn validate_manifest(manifest: &PatchManifest) -> Result<()> {
         }
     }
 
+    if let Some(launcher) = &manifest.launcher {
+        validate_launcher_contract(manifest, launcher)?;
+    }
+    Ok(())
+}
+
+// Standalone client manifests need no server payload. Managed releases and
+// server operations must additionally prove that a server base exists.
+pub(crate) fn require_server_base(manifest: &PatchManifest) -> Result<()> {
+    if manifest.launcher.is_some() && !manifest.operations.iter().any(|op| {
+        op.applies_to(Target::Server) && matches!(op, Operation::MigratePack { .. })
+    }) {
+        bail!("TFG release is missing its server base");
+    }
+    Ok(())
+}
+
+/// The managed profile cannot migrate arbitrary launcher runtimes. New pack
+/// bases are supported automatically if the runtime and complete base match.
+pub(crate) fn validate_launcher_contract(
+    manifest: &PatchManifest,
+    launcher: &LauncherRequirements,
+) -> Result<()> {
+    if launcher.minecraft_version != "1.20.1" || launcher.forge_version != "47.4.13" {
+        bail!("unsupported TFG launcher runtime: Minecraft {} / Forge {}; this Manager supports Minecraft 1.20.1 / Forge 47.4.13",
+            launcher.minecraft_version, launcher.forge_version);
+    }
+    let mut segments = launcher.base_ref.split('.');
+    if !(0..3).all(|_| segments.next().is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())))
+        || segments.next().is_some()
+    {
+        bail!("invalid TFG base version");
+    }
+    let prefix = format!("{}-nstut.", launcher.base_ref);
+    if !manifest.version.strip_prefix(&prefix).is_some_and(|suffix|
+        !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+    {
+        bail!("TFG release version does not match its launcher base");
+    }
+    let marker = format!(".nstut-tfg-base-{}", launcher.base_ref);
+    let mut client_bases = manifest.operations.iter().filter_map(|op| match op {
+        Operation::MigratePack { marker, .. } if op.applies_to(Target::Client) => Some(marker),
+        _ => None,
+    });
+    if client_bases.next() != Some(&marker) || client_bases.next().is_some()
+        || !manifest.required_paths.contains(&marker)
+    {
+        bail!("TFG release requires exactly one complete client base matching its version marker");
+    }
+    let mut server_bases = manifest.operations.iter().filter_map(|op| match op {
+        Operation::MigratePack { marker, .. } if op.applies_to(Target::Server) => Some(marker),
+        _ => None,
+    });
+    if server_bases.next().is_some_and(|found| found != &marker) || server_bases.next().is_some() {
+        bail!("TFG server migration must be unique and match the release base");
+    }
     Ok(())
 }
 

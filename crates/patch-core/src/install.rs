@@ -1,7 +1,7 @@
 //! Build a complete client in isolated staging, then publish a Prism instance.
 use crate::engine::{apply_fresh_manifest, ensure_no_symlink_components};
-use crate::schema::validate_manifest;
-use crate::{plan_manifest, Operation, PatchManifest, ProgressCallback, Target};
+use crate::schema::{validate_manifest, validate_launcher_contract, LauncherRequirements};
+use crate::{plan_manifest, PatchManifest, ProgressCallback, Target};
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use serde_json::json;
@@ -93,26 +93,25 @@ pub fn plan_client_install(
     destination: &Path,
 ) -> Result<FreshInstallPlan> {
     validate_manifest(manifest)?;
-    // Loader metadata is pinned to this supported upstream base. Reject future
-    // bases until their launcher requirements have been reviewed explicitly.
-    if !["0.13.12-nstut.", "0.13.15-nstut.", "0.13.17-nstut.", "0.13.18-nstut.", "0.13.19-nstut."]
-        .iter()
-        .any(|base| manifest.version.starts_with(base))
-        || !manifest
-            .version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-    {
-        bail!("fresh install does not support this pack base yet");
-    }
-    let bases = manifest
-        .operations
-        .iter()
-        .filter(|op| op.applies_to(Target::Client) && matches!(op, Operation::MigratePack { .. }))
-        .count();
-    if bases != 1 {
-        bail!("fresh install requires exactly one verified complete client base");
-    }
+    // Managed releases carry their immutable launcher metadata. The fallback
+    // only preserves compatibility with old standalone manifest files.
+    let legacy;
+    let launcher = if let Some(launcher) = &manifest.launcher {
+        launcher
+    } else {
+        let base = manifest.version.split_once("-nstut.").map(|(base, _)| base)
+            .context("fresh install requires TFG launcher metadata")?;
+        if !["0.13.12", "0.13.15", "0.13.17", "0.13.18", "0.13.19"].contains(&base) {
+            bail!("standalone manifest has no launcher metadata for this pack base; use --tfg or provide launcher metadata");
+        }
+        legacy = LauncherRequirements {
+            base_ref: base.into(),
+            minecraft_version: "1.20.1".into(),
+            forge_version: "47.4.13".into(),
+        };
+        validate_launcher_contract(manifest, &legacy)?;
+        &legacy
+    };
     let destination = destination_path(destination)?;
     let artifacts: std::collections::HashSet<_> = manifest
         .operations
@@ -124,8 +123,8 @@ pub fn plan_client_install(
         version: manifest.version.clone(),
         destination: destination.to_string_lossy().into_owned(),
         artifact_count: artifacts.len(),
-        minecraft_version: "1.20.1".into(),
-        forge_version: "47.4.13".into(),
+        minecraft_version: launcher.minecraft_version.clone(),
+        forge_version: launcher.forge_version.clone(),
     })
 }
 
@@ -162,7 +161,7 @@ pub async fn install_client(
         instance.join("mmc-pack.json"),
         serde_json::to_vec_pretty(&metadata)?,
     )?;
-    let archive_name = "TFG-NsTut-Prism.zip";
+    let archive_name = format!("TFG-NsTut-{}-Prism.zip", plan.version);
     if let Some(callback) = &progress {
         callback(crate::PatchProgress {
             phase: crate::PatchProgressPhase::Applying,
@@ -171,7 +170,7 @@ pub async fn install_client(
             total: 1,
         });
     }
-    write_prism_archive(&instance, &instance.join(archive_name))?;
+    write_prism_archive(&instance, &instance.join(&archive_name))?;
     // Fresh installs have no pre-existing user state to retain in a backup.
     // Discard staging-only download copies after the import archive is complete.
     for directory in ["cache", "backups"] {

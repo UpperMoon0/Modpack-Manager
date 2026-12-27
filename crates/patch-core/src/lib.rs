@@ -12,7 +12,7 @@ pub use engine::{
     apply_manifest, load_manifest, plan_manifest, read_state, ApplyResult, PatchPlan,
     PatchProgress, PatchProgressPhase, PatchState, PlanItem, ProgressCallback,
 };
-pub use schema::{Artifact, Operation, PatchManifest, Target};
+pub use schema::{Artifact, LauncherRequirements, Operation, PatchManifest, Target};
 pub use tfg::{resolve_tfg_patch, TfgResolvedMod, TfgResolvedPatch};
 
 pub use install::{install_client, plan_client_install, plan_client_install_in_parent, FreshInstallPlan, FreshInstallResult};

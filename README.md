@@ -1,5 +1,19 @@
 # Modpack Manager
 
+## Shared TFG release contract (1.0.19)
+
+Install new, update, repair and the CLI resolve the same stable pointer and
+immutable tag, including its Pakku launcher metadata. New TFG base versions
+using the supported Minecraft 1.20.1 / Forge 47.4.13 runtime need no application
+release or hardcoded base-version entry. Unsupported runtime changes and
+mismatched base markers fail closed in both paths. Fresh Prism exports include
+the exact release version in their filename; an already-converged installation
+with stale Manager state can record the current release without replacing files.
+
+Use the newest signed new-key release from [the release list](https://github.com/UpperMoon0/Modpack-Manager/releases).
+GitHub's default Latest entry remains the legacy 1.0.14 build for old-key updater
+compatibility. Current installs check the [new-key feed](https://raw.githubusercontent.com/UpperMoon0/Modpack-Manager/refs/heads/main/updater-v2/latest.json).
+
 ## Release verification (1.0.18)
 
 The signed updater release validator now requires all six platform entries,
@@ -56,7 +70,7 @@ pinned upstream and custom mods. No preinstalled TFG pack, CurseForge app or
 CurseForge API key is required.
 
 The installation includes `instance.cfg`, `mmc-pack.json`, `.minecraft` and
-`TFG-NsTut-Prism.zip`. In [Prism Launcher](https://prismlauncher.org/wiki/help-pages/zip-import/),
+`TFG-NsTut-<release-version>-Prism.zip`. In [Prism Launcher](https://prismlauncher.org/wiki/help-pages/zip-import/),
 choose **Add Instance > Import** and select that ZIP. Prism handles the Minecraft
 1.20.1 / Forge 47.4.13 runtime, Java 17 and Minecraft account login. This feature
 installs the pack; it does not replace the game launcher or manage credentials.
@@ -73,8 +87,9 @@ leave a `.tfg-install-*` temporary folder; the selected destination is not
 published until completion. Allow disk space for downloaded artifacts, unpacked
 pack files and the import ZIP. Staging cache and backups are discarded after
 success; the ZIP excludes caches, locks and backups while retaining update state.
-Fresh install supports the 0.13.12, 0.13.15 and 0.13.17 bases; a future base needs
-reviewed launcher version metadata before this path accepts it.
+Managed fresh installs support new fork bases automatically when their immutable
+Pakku lockfile and complete-base marker match the supported runtime. Direct
+legacy standalone manifests without launcher metadata retain historical compatibility only.
 
 The CLI provides the same client installation flow:
 
@@ -232,7 +247,9 @@ Safety guarantees include:
 
 The app uses the Tauri updater against:
 
-    https://github.com/UpperMoon0/Modpack-Manager/releases/latest/download/latest.json
+    https://raw.githubusercontent.com/UpperMoon0/Modpack-Manager/refs/heads/main/updater-v2/latest.json
+
+The historical v1.0.14 release uses its separate legacy-key endpoint.
 
 It checks on launch and every six hours. Application updates are presented in a global app-update area, separate from the selected TFG installation. When a newer signed release is detected, an in-app notification offers a one-click install-and-restart action. Silent automatic checks degrade quietly on transient network failures; manual checks report errors in the application panel.
 

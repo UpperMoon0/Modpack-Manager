@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION};
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CACHE_CONTROL};
 use reqwest::Client;
 use std::path::{Component, Path, PathBuf};
 use url::Url;
@@ -33,7 +33,7 @@ fn http_client(source: &str) -> Result<Client> {
 
 pub async fn load_text(source: &str) -> Result<String> {
     if is_http(source) {
-        return String::from_utf8(http_bytes(source).await?).context("response is not UTF-8");
+        return String::from_utf8(http_bytes(source, false).await?).context("response is not UTF-8");
     }
 
     let path = local_source_path(source)?;
@@ -42,9 +42,17 @@ pub async fn load_text(source: &str) -> Result<String> {
         .with_context(|| format!("failed to read {}", path.display()))
 }
 
+/// Revalidate mutable release pointers; immutable artifacts remain cacheable.
+pub async fn load_text_fresh(source: &str) -> Result<String> {
+    if is_http(source) {
+        return String::from_utf8(http_bytes(source, true).await?).context("response is not UTF-8");
+    }
+    load_text(source).await
+}
+
 pub async fn load_bytes(source: &str) -> Result<Vec<u8>> {
     if is_http(source) {
-        return http_bytes(source).await;
+        return http_bytes(source, false).await;
     }
 
     let path = local_source_path(source)?;
@@ -53,15 +61,20 @@ pub async fn load_bytes(source: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("failed to read {}", path.display()))
 }
 
-async fn http_bytes(source: &str) -> Result<Vec<u8>> {
+async fn http_bytes(source: &str, revalidate: bool) -> Result<Vec<u8>> {
     for attempt in 0..4 {
         // A fresh connection also recovers intermittent TLS handshake failures.
-        let response = http_client(source)?.get(source).send().await;
+        let mut request = http_client(source)?.get(source);
+        if revalidate {
+            request = request.header(CACHE_CONTROL, "no-cache, max-age=0");
+        }
+        let response = request.send().await;
         let result = match response {
             Ok(response) => {
                 let status = response.status();
                 if !status.is_success() && status.as_u16() != 429 && !status.is_server_error() {
-                    return Err(response.error_for_status().unwrap_err().into());
+                    response.error_for_status_ref()?;
+                    bail!("unexpected HTTP status {status} while downloading release data");
                 }
                 match response.error_for_status() {
                     Ok(response) => response.bytes().await.map(|b| b.to_vec()),
@@ -130,4 +143,26 @@ fn local_source_path(source: &str) -> Result<PathBuf> {
         bail!("unsupported source scheme in {source:?}");
     }
     Ok(PathBuf::from(source))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn fresh_pointer_rejects_unusable_redirect_and_not_modified() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
+    for status in ["302 Found", "304 Not Modified"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/release.json", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let headers = BufReader::new(&socket).lines().map(|line| line.unwrap())
+                .take_while(|line| !line.is_empty()).collect::<Vec<_>>();
+            write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n").unwrap();
+            assert!(headers.iter().any(|h| h.eq_ignore_ascii_case("cache-control: no-cache, max-age=0")));
+        });
+        let error = load_text_fresh(&url).await.unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().contains(status));
+    }
 }
