@@ -19,7 +19,14 @@ interface Review {
 export function readFarms(): Farm[] {
   try {
     const stored = JSON.parse(localStorage.getItem(KEY) ?? "[]");
-    return Array.isArray(stored) ? stored.filter(f => f && ["root", "launcher", "logistics", "version"].every(k => typeof f[k] === "string" && f[k])) : [];
+    const result: Farm[] = [];
+    if (Array.isArray(stored)) {
+      for (const f of stored) {
+        if (f && ["root", "launcher", "logistics", "version"].every(k => typeof f[k] === "string" && f[k].trim())
+          && !result.some(item => rootKey(item.root) === rootKey(f.root))) result.push(f);
+      }
+    }
+    return result;
   } catch { return []; }
 }
 export function storeFarms(farms: Farm[]) {
@@ -37,6 +44,7 @@ export function StardewGroup({ farms, disabled, manage, remove, openFolder }: Gr
   const [stable,setStable] = useState<string>();
   const installed=farms.map(f => f.version).join(",");
   useEffect(() => {
+    setStable(undefined);
     if (!installed) return;
     let active = true;
     const check = () => void invoke<string>("latest_stardew").then(version => {
@@ -59,7 +67,7 @@ export function StardewGroup({ farms, disabled, manage, remove, openFolder }: Gr
           </details>
         </div>
         <p className="farmVersion">Simple Logistics {farm.logistics}</p>
-        <small className="lastChecked">{farm.version} · {stable === undefined ? "Checking…" : !stable ? "Check unavailable" : stable === farm.version ? "Current release" : "Available " + stable}</small>
+        <small className="lastChecked">Last verified {farm.version} · {stable === undefined ? "Checking…" : !stable ? "Check unavailable" : stable === farm.version ? "Matches latest release" : "Available " + stable}</small>
         <div className="packActions"><button className="secondary" disabled={disabled} onClick={() => manage(farm)}>{stable && stable !== farm.version ? "Review update" : "Check or repair"}</button>
           <button className="textButton" onClick={() => openFolder(farm.root)}>Open folder</button></div>
       </div>
@@ -110,9 +118,13 @@ export function StardewWizard({ initial, busy, setValidating, begin, end, save, 
       if (!review) { setReview(data); return; }
       const logistics=data.components.find(c => c.name==="Simple Logistics");
       if (!logistics) throw new Error("The release does not declare Simple Logistics.");
-      save({root,version:data.version,launcher:data.launcher,logistics:logistics.target},
-        data.changes ? `Installed or repaired ${data.changes} files.` : "Verified all managed files.",data.backup);
       setDone(data);
+      try {
+        save({root,version:data.version,launcher:data.launcher,logistics:logistics.target},
+          data.changes ? `Installed or repaired ${data.changes} files.` : "Verified all managed files.",data.backup);
+      } catch {
+        setError("The files are ready, but Manager could not save the library or activity. Check free space and add this folder again.");
+      }
     } catch (cause) {
       setError(String(cause)); setReview(undefined);
       if (review) failed(root,String(cause));
@@ -123,6 +135,7 @@ export function StardewWizard({ initial, busy, setValidating, begin, end, save, 
   }
   if (done) return <>
     <p role="status">{done.changes ? "Installation complete." : "All managed files are current."}</p>
+    {error && <div role="alert" className="notice error">{error}</div>}
     <p>Start the game with SMAPI</p><code>{done.launcher}</code>
     {done.launcher.endsWith(".exe") && <><p>For Steam, use this launch option</p><code>"{done.launcher}" %command%</code></>}
     {done.backup && <><p>Backup folder</p><code>{done.backup}</code></>}
@@ -130,11 +143,13 @@ export function StardewWizard({ initial, busy, setValidating, begin, end, save, 
   </>;
   return <>
     <p>Portraits &amp; Logistics · NsTut edition</p>
-    <p className="muted">Close Stardew Valley first. Choose the game folder. Manager downloads Content Patcher, OhoDavi portraits, the Penny patch and Simple Logistics, plus SMAPI if needed.</p>
+    <p className="muted">Close Stardew Valley first. Choose the game folder. Manager downloads Content Patcher, OhoDavi portraits, the Penny patch and Simple Logistics. It checks SMAPI against the official installer.</p>
     <div className="farmPicker">
       <div><strong>Game folder</strong><code>{paths.root || "Stardew Valley"}</code></div>
       <button className="secondary" disabled={!!pending} onClick={() => void choose("root")}>Choose folder</button>
     </div>
+    {initial && rootKey(initial.root) !== rootKey(paths.root) &&
+      <p>Confirming will replace the previous folder in your library. Its files will stay in place.</p>}
     {error && <div role="alert" className="notice error">{error}</div>}
     {review && <><p>Stable release · {review.version}</p><ul className="farmReview">{review.components.map(c => <li key={c.name}><span>{c.name}</span>
       <span>{c.installed ?? "Missing"}{c.target !== "Keep" && c.installed !== c.target ? " → " + c.target : ""}{c.changes && c.installed === c.target ? " · Repair" : ""}</span></li>)}</ul>

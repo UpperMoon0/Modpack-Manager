@@ -57,6 +57,7 @@ export default function App() {
  const [query, setQuery] = useState("");
  const [appVersion, setAppVersion] = useState("…");
  const [appUpdate, setAppUpdate] = useState<Update | null>(null);
+ const appCheckGeneration = useRef(0);
  const [appChecking, setAppChecking] = useState(false);
  const [appChecked, setAppChecked] = useState(false);
  const [appCheckFailed, setAppCheckFailed] = useState(false);
@@ -87,8 +88,9 @@ export default function App() {
   void getVersion().then(setAppVersion).catch(() => setAppVersion("unknown"));
   void checkAppUpdater(true);
   const timer = window.setInterval(() => void checkAppUpdater(true), APP_UPDATE_INTERVAL_MS);
-  return () => window.clearInterval(timer);
+  return () => { ++appCheckGeneration.current; window.clearInterval(timer); };
  }, []);
+ useEffect(() => () => { void appUpdate?.close().catch(() => {}); }, [appUpdate]);
  useEffect(() => {
   const roots = packRoots ? packRoots.split("\n") : [];
   for (const root of roots) void refreshPack(root, true);
@@ -229,9 +231,15 @@ export default function App() {
   } finally { finishOperation(); if (completedRoot) await refreshPack(completedRoot, true); }
  }
  async function checkAppUpdater(silent: boolean) {
+  if (appInstallingRef.current) return;
+  const generation = ++appCheckGeneration.current;
   if (!silent) { setAppChecking(true); setAppUpdateStatus(""); }
   try {
    const update = await check({ timeout: 15_000 });
+   if (generation !== appCheckGeneration.current) {
+    await update?.close().catch(() => {});
+    return;
+   }
    setAppUpdate(update); setAppChecked(true); setAppCheckFailed(false);
    if (update) {
     if (shouldNotifyAppUpdate(update.version, notifiedAppVersion.current)) setShowUpdateToast(true);
@@ -239,12 +247,14 @@ export default function App() {
     if (!silent) setAppUpdateStatus(`Modpack Manager ${update.version} is available.`);
    } else { setShowUpdateToast(false); if (!silent) setAppUpdateStatus("Modpack Manager is up to date."); }
   } catch (cause) {
+   if (generation !== appCheckGeneration.current) return;
    setAppChecked(true); setAppCheckFailed(true);
    if (!silent) setAppUpdateStatus("Check failed: " + errorMessage(cause));
-  } finally { if (!silent) setAppChecking(false); }
+  } finally { if (generation === appCheckGeneration.current) setAppChecking(false); }
  }
  async function installAppUpdate() {
-  if (!appUpdate || operationRef.current || appInstallingRef.current) return;
+  if (!appUpdate || wizardOpen || appChecking || operationRef.current || appInstallingRef.current) return;
+  ++appCheckGeneration.current;
   appInstallingRef.current = true; setAppInstalling(true); setShowUpdateToast(false);
   setAppUpdateStatus(`Downloading Modpack Manager ${appUpdate.version}…`);
   let downloaded = 0; let total = 0;
@@ -354,7 +364,7 @@ export default function App() {
     {page === "settings" && <><div className="pageHeading"><div><h1>Settings</h1><p>App version and automatic update checks.</p></div></div><section className="panel settingsPanel"><div className="sectionHeading"><div><h2>Modpack Manager</h2><p>Installed version {appVersion}</p></div><span className="statusPill">{!appChecked || appChecking ? "Checking…" : appCheckFailed ? "Check unavailable" : appUpdate ? "Update available" : "Up to date"}</span></div>
      <p>App updates are checked every six hours. Your packs are checked every 30 minutes.</p>
      {appUpdate && <div className="appUpdateAvailable"><strong>Version {appUpdate.version} is available</strong><p>{appUpdate.body || "A new signed update is ready."}</p></div>}
-     <div className="actions"><button className="secondary" disabled={appChecking || appInstalling} onClick={() => void checkAppUpdater(false)}>Check for app updates</button>{appUpdate && <button className="primary" disabled={busy} onClick={() => void installAppUpdate()}>Update app and restart</button>}</div>
+     <div className="actions"><button className="secondary" disabled={appChecking || appInstalling} onClick={() => void checkAppUpdater(false)}>Check for app updates</button>{appUpdate && <button className="primary" disabled={busy || wizardOpen || appChecking} onClick={() => void installAppUpdate()}>Update app and restart</button>}</div>
      {appUpdateStatus && <p role="status">{appUpdateStatus}</p>}
     </section></>}
    </main>
@@ -370,8 +380,8 @@ export default function App() {
      begin={beginOperation} end={finishOperation}
      failed={(root,message) => log(root,"Stardew Valley","error",message)}
      save={(farm,detail,backup) => {
-       updateFarms([farm, ...farms.filter(f => rootKey(f.root) !== rootKey(farm.root))]);
        log(farm.root,"Stardew Valley","success",detail,backup);
+       updateFarms([farm, ...farms.filter(f => f !== selectedFarm && rootKey(f.root) !== rootKey(farm.root))]);
      }}
      back={() => {setSelectedFarm(undefined); setStep("choose");}}
      close={() => {setWizardOpen(false); setPage("packs");}} />}

@@ -39,7 +39,7 @@ pub struct Pack {
     pub versions: Vec<String>,
     pub archive: Arc<Vec<u8>>,
     pub logistics: Arc<Vec<u8>>,
-    pub installer: Option<Arc<Vec<u8>>>,
+    pub installer: Arc<Vec<u8>>,
 }
 
 fn check_pointer(text: &str) -> Result<Release> {
@@ -202,7 +202,7 @@ pub async fn latest() -> Result<String> {
     Ok(stable().await?.0.overlay_version)
 }
 
-pub async fn resolve(need_loader: bool) -> Result<Pack> {
+pub async fn resolve() -> Result<Pack> {
     let (release, catalog, ticket) = stable().await?;
     let archive = verified(
         &ARCHIVE,
@@ -212,11 +212,7 @@ pub async fn resolve(need_loader: bool) -> Result<Pack> {
     )
     .await?;
     let logistics = download(&catalog.mods[MODS.len()], &LOGISTICS).await?;
-    let installer = if need_loader {
-        Some(download(&catalog.mods[0], &SMAPI).await?)
-    } else {
-        None
-    };
+    let installer = download(&catalog.mods[0], &SMAPI).await?;
     Ok(Pack {
         version: release.overlay_version,
         digest: release.managed_mods_sha256,

@@ -2,11 +2,13 @@
 
 ## Stardew Valley
 
-Select **My packs → Add pack → Stardew Valley**. Choose the installed desktop game folder. Manager downloads the verified stable pack automatically, including Content Patcher, OhoDavi portraits, the Penny override and Simple Logistics. It installs SMAPI if needed. Internet access is required.
+Select **My packs → Add pack → Stardew Valley**. Choose the installed desktop game folder. Manager downloads the verified stable pack automatically, including Content Patcher, OhoDavi portraits, the Penny override and Simple Logistics. It checks the installed game version and compares SMAPI with the official installer, which is cached in memory for the session. It installs missing components and repairs damaged files. Internet access is required.
 
 Configured builds receive the HTTPS service address through `MODPACK_MANAGER_STARDEW_BROKER` at compile time. The service issues short-lived archive tickets. No GitHub or vault credentials are required on the player’s computer.
 
 Close the game before applying changes. Existing mod settings are preserved except for enabling OhoDavi and disabling its Penny option so the override can load. Backups are stored in `.modpack-manager` under the game folder. Launch through SMAPI. Steam launch options are shown after setup on Windows. The Manager does not edit Steam settings.
+
+Linux setup supports the native Steam launcher. For an unrecognized custom launcher, install SMAPI using its official installer before adding the pack.
 
 Minecraft and Stardew installations have separate library entries and release checks.
 
@@ -129,7 +131,7 @@ A Tauri + React + Rust updater for maintaining the NsTut TFG Forge 1.20.1 client
 
 ## TFG managed profile
 
-The desktop client asks only for the TFG modpack folder. TFG policy is authored in the UpperMoon0/TFG-Modern-Fork fork. Modpack Manager reads the nstut/stable release pointer, cross-checks it against release.json stored in the immutable tag, then consumes that tag's generated manifest and managed-mod metadata.
+For existing TFG installations, choose the Minecraft game folder. TFG policy is authored in the UpperMoon0/TFG-Modern-Fork fork. Modpack Manager reads the nstut/stable release pointer, cross-checks it against release.json stored in the immutable tag, then consumes that tag's generated manifest and managed-mod metadata.
 
 Run `npm run test:release` when changing desktop release metadata. It checks
 that the updater manifest names the expected installers and signing key.
@@ -176,7 +178,7 @@ This prevents selecting an unrelated Minecraft instance accidentally.
 
 ## Linux desktop
 
-Linux desktop builds target **x86_64**, using Ubuntu 22.04 as the build baseline. Releases provide an **AppImage** and a **Debian package** alongside the Windows installers and Linux server CLI.
+Linux desktop builds target **x86_64**, using Debian 13 or equivalent as the library baseline. Releases provide an **AppImage** and a **Debian package** alongside the Windows installers and Linux server CLI.
 
 Download the Linux installer from [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases). Check it against `SHA256SUMS-linux.txt` in the same release.
 
@@ -290,7 +292,7 @@ Native Windows app:
 
     npm run tauri build -- --debug
 
-Native Linux app (Ubuntu 22.04/Debian 12 or newer, with Rust and Node.js installed):
+Native Linux app (Debian 13 or equivalent, with Rust and Node.js installed):
 
     sudo apt-get update
     sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
