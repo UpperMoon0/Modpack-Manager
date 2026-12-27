@@ -1,6 +1,7 @@
 use patch_core::{
-    apply_manifest, install_client, LauncherRequirements, read_state, plan_client_install, plan_client_install_in_parent,
-    plan_manifest, Operation, PatchManifest, PatchProgressPhase, Target,
+    apply_manifest, install_client, plan_client_install, plan_client_install_in_parent,
+    plan_manifest, read_state, LauncherRequirements, Operation, PatchManifest, PatchProgressPhase,
+    Target,
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -90,7 +91,13 @@ fn base_01317_fixture() -> (tempfile::TempDir, PatchManifest) {
 
 #[tokio::test]
 async fn installs_empty_client_and_exports_a_complete_updateable_prism_instance() {
-    for (_source, m) in [fixture(false), current_base_fixture(), base_01317_fixture(), base_01318_fixture(), base_01319_fixture()] {
+    for (_source, m) in [
+        fixture(false),
+        current_base_fixture(),
+        base_01317_fixture(),
+        base_01318_fixture(),
+        base_01319_fixture(),
+    ] {
         let parent = tempfile::tempdir().unwrap();
         let dest = parent.path().join("fresh");
         let result = install_client(&m, "test.json", &dest, None).await.unwrap();
@@ -111,8 +118,14 @@ async fn installs_empty_client_and_exports_a_complete_updateable_prism_instance(
             serde_json::from_slice(&fs::read(dest.join("mmc-pack.json")).unwrap()).unwrap();
         assert_eq!(meta["components"][0]["version"], "1.20.1");
         assert_eq!(meta["components"][1]["version"], "47.4.13");
-        assert_eq!(std::path::Path::new(&result.archive_path).file_name().unwrap().to_str().unwrap(),
-            format!("TFG-NsTut-{}-Prism.zip", m.version));
+        assert_eq!(
+            std::path::Path::new(&result.archive_path)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            format!("TFG-NsTut-{}-Prism.zip", m.version)
+        );
         let mut zip = ZipArchive::new(fs::File::open(result.archive_path).unwrap()).unwrap();
         assert!(zip.by_name("instance.cfg").is_ok());
         assert!(zip.by_name("mmc-pack.json").is_ok());
@@ -233,8 +246,13 @@ fn current_01319_plan_keeps_reviewed_forge_and_exact_base_marker() {
     assert_eq!(plan.version, "0.13.19-nstut.1");
     assert_eq!(plan.minecraft_version, "1.20.1");
     assert_eq!(plan.forge_version, "47.4.13");
-    assert!(manifest.required_paths.contains(&".nstut-tfg-base-0.13.19".to_owned()));
-    assert!(manifest.operations.iter().any(|op| matches!(op, Operation::MigratePack {marker, ..}
+    assert!(manifest
+        .required_paths
+        .contains(&".nstut-tfg-base-0.13.19".to_owned()));
+    assert!(manifest
+        .operations
+        .iter()
+        .any(|op| matches!(op, Operation::MigratePack {marker, ..}
                                                         if marker == ".nstut-tfg-base-0.13.19")));
 }
 
@@ -261,15 +279,29 @@ async fn rejects_non_utf8_destination_without_publishing_to_a_different_path() {
     let dest = parent
         .path()
         .join(OsString::from_vec(b"fresh-\xff".to_vec()));
-    fs::create_dir(&dest).unwrap();
     let replacement = parent.path().join("fresh-\u{fffd}");
-    let error = install_client(&m, "test.json", &dest, None)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("UTF-8"));
-    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
-    assert!(!replacement.exists());
-    assert_eq!(fs::read_dir(parent.path()).unwrap().count(), 1);
+    // Some shared filesystems expose the invalid byte as U+FFFD when the
+    // fixture is created. Check a new destination before that can happen,
+    // then compare the existing fixture to its actual pre-install state.
+    for existing in [false, true] {
+        if existing {
+            fs::create_dir(&dest).unwrap();
+        }
+        let had_replacement = replacement.try_exists().unwrap();
+        let error = install_client(&m, "test.json", &dest, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("UTF-8"));
+        assert_eq!(dest.try_exists().unwrap(), existing);
+        assert_eq!(replacement.try_exists().unwrap(), had_replacement);
+        assert_eq!(
+            fs::read_dir(parent.path()).unwrap().count(),
+            usize::from(existing)
+        );
+        if existing {
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        }
+    }
     assert!(plan_client_install(&m, &dest.join("child")).is_err());
 }
 
@@ -401,31 +433,58 @@ fn future_base_fixture() -> (tempfile::TempDir, PatchManifest) {
 async fn future_base_fresh_install_and_update_share_contract_and_record_exact_version() {
     let (_source, mut manifest) = future_base_fixture();
     let parent = tempfile::tempdir().unwrap();
-    let result = install_client(&manifest, "fixture.json", &parent.path().join("fresh"), None)
-        .await.unwrap();
+    let result = install_client(
+        &manifest,
+        "fixture.json",
+        &parent.path().join("fresh"),
+        None,
+    )
+    .await
+    .unwrap();
     let root = std::path::Path::new(&result.minecraft_root);
     assert_eq!(result.version, "0.13.20-nstut.1");
     assert!(plan_manifest(&manifest, root, Target::Server).is_err());
-    assert!(apply_manifest(&manifest, "fixture.json", root, Target::Server, None).await.is_err());
+    assert!(
+        apply_manifest(&manifest, "fixture.json", root, Target::Server, None)
+            .await
+            .is_err()
+    );
     assert!(read_state(root, Target::Server).unwrap().is_none());
-    assert_eq!(read_state(root, Target::Client).unwrap().unwrap().manifest_version, result.version);
-    assert!(plan_manifest(&manifest, root, Target::Client).unwrap().items.is_empty());
+    assert_eq!(
+        read_state(root, Target::Client)
+            .unwrap()
+            .unwrap()
+            .manifest_version,
+        result.version
+    );
+    assert!(plan_manifest(&manifest, root, Target::Client)
+        .unwrap()
+        .items
+        .is_empty());
     let mut zip = ZipArchive::new(fs::File::open(&result.archive_path).unwrap()).unwrap();
     let imported = parent.path().join("imported");
     fs::create_dir(&imported).unwrap();
     zip.extract(&imported).unwrap();
     let root = imported.join(".minecraft");
-    assert!(plan_manifest(&manifest, &root, Target::Client).unwrap().items.is_empty());
+    assert!(plan_manifest(&manifest, &root, Target::Client)
+        .unwrap()
+        .items
+        .is_empty());
 
     manifest.version = "0.13.20-nstut.2".into();
     let plan = plan_manifest(&manifest, &root, Target::Client).unwrap();
     assert!(!plan.already_applied);
     assert_eq!(plan.items.len(), 1);
     assert_eq!(plan.items[0].kind, "recordVersion");
-    let applied = apply_manifest(&manifest, "fixture.json", &root, Target::Client, None).await.unwrap();
+    let applied = apply_manifest(&manifest, "fixture.json", &root, Target::Client, None)
+        .await
+        .unwrap();
     assert_eq!(applied.state.manifest_version, manifest.version);
     assert_eq!(applied.changed_paths, 0);
-    assert!(plan_manifest(&manifest, &root, Target::Client).unwrap().items.is_empty());
+    assert!(plan_manifest(&manifest, &root, Target::Client)
+        .unwrap()
+        .items
+        .is_empty());
 
     for invalid in ["runtime", "marker"] {
         let mut bad = manifest.clone();
@@ -436,7 +495,17 @@ async fn future_base_fresh_install_and_update_share_contract_and_record_exact_ve
         }
         assert!(plan_client_install(&bad, &parent.path().join("bad")).is_err());
         assert!(plan_manifest(&bad, &root, Target::Client).is_err());
-        assert!(apply_manifest(&bad, "fixture.json", &root, Target::Client, None).await.is_err());
+        assert!(
+            apply_manifest(&bad, "fixture.json", &root, Target::Client, None)
+                .await
+                .is_err()
+        );
     }
-    assert_eq!(read_state(&root, Target::Client).unwrap().unwrap().manifest_version, manifest.version);
+    assert_eq!(
+        read_state(&root, Target::Client)
+            .unwrap()
+            .unwrap()
+            .manifest_version,
+        manifest.version
+    );
 }
