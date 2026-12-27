@@ -154,6 +154,46 @@ fn format_error(error: anyhow::Error) -> String {
     format!("{error:#}")
 }
 
+#[tauri::command]
+async fn stardew_pack(root: PathBuf, archive: PathBuf, expected: Option<String>) -> Result<patch_core::stardew::StardewPlan, String> {
+    let pack = patch_core::stardew::resolve(&root).await.map_err(format_error)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        match expected {
+            Some(fingerprint) => patch_core::stardew::apply(&root, &archive, &fingerprint, &pack),
+            None => patch_core::stardew::plan(&root, &archive, &pack),
+        }.map_err(format_error)
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn latest_stardew() -> Result<String, String> {
+    patch_core::stardew::latest().await.map_err(format_error)
+}
+
+#[tauri::command]
+async fn stardew_defaults() -> (Option<PathBuf>, Option<PathBuf>) {
+    let archive = std::env::current_exe().ok()
+        .and_then(|p| p.parent().map(|d| d.join("Stardew-NsTut.zip")))
+        .filter(|p| p.is_file());
+    let mut libraries = Vec::new();
+    if cfg!(windows) {
+        for drive in 'C'..='Z' {
+            for dir in ["SteamLibrary", "Program Files (x86)/Steam", "Steam"] {
+                libraries.push(PathBuf::from(format!("{drive}:/{dir}")));
+            }
+        }
+    } else if let Some(home) = std::env::var_os("HOME") {
+        for dir in [".steam/steam", ".local/share/Steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"] {
+            libraries.push(PathBuf::from(&home).join(dir));
+        }
+    }
+    let game = libraries.into_iter().map(|p| p.join("steamapps/common/Stardew Valley"))
+        .find(|p| p.join("Stardew Valley.dll").is_file());
+    #[cfg(windows)]
+    let game = game.map(|p| PathBuf::from(p.to_string_lossy().replace('/', "\\")));
+    (game, archive)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -166,6 +206,9 @@ pub fn run() {
             apply_patch,
             plan_tfg_patch,
             apply_tfg_patch,
+            stardew_defaults,
+            stardew_pack,
+            latest_stardew,
             plan_tfg_install,
             install_tfg,
             open_folder,

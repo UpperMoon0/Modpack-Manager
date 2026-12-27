@@ -163,3 +163,20 @@ dd { margin: 0 0 8px; font-size: 12px; }
 .srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 @media (max-width: 900px) { .appShell { grid-template-columns: 175px minmax(0,1fr); } .sidebar { padding: 25px 12px 18px; } .workspace { padding: 28px 24px 110px; } .topbar { padding: 0 24px; } .transferBar { left: 175px; padding: 15px 24px; } .transferBar progress { width: 90px; } .locationPanel { align-items: flex-start; flex-direction: column; } .packGrid { grid-template-columns: repeat(auto-fill, minmax(270px,1fr)); } }
 @media (max-width: 650px) { .appShell { display: block; } .sidebar { position: sticky; z-index: 10; height: auto; padding: 10px 14px; border-right: 0; border-bottom: 1px solid #293a45; gap: 10px; } .brand { display: none; } nav { display: flex; gap: 6px; } .navItem { min-height: 38px; justify-content: center; font-size: 11px; gap: 7px; padding: 8px; } .navItem svg { width: 16px; } .sidebarFooter, .topbar { display: none; } .workspace { padding: 24px 17px 110px; } h1 { font-size: 25px; } .pageHeading { gap: 13px; } .pageHeading p { font-size: 11px; } .packGrid { grid-template-columns: 1fr; } .panel { padding: 20px; } .sectionHeading { align-items: flex-start; flex-direction: column; } .searchLabel { width: 100%; } .modRow summary { gap: 10px; grid-template-columns: minmax(0,1fr) 55px; } .modTarget { grid-column: 1 / -1; text-align: left !important; } .versionPair { gap: 18px; flex-wrap: wrap; } .versionPair strong { font-size: 13px; } .transferBar { left: 0; gap: 10px; padding: 14px; } .transferBar progress, .transferIcon { display: none; } .transferBar .textButton { font-size: 10px; } .updateToast { left: 15px; right: 15px; top: 70px; } .addDialog { padding: 22px; } }
+
+.gameHeading { display: flex; align-items: center; gap: 10px; margin: 28px 0 14px; font-size: 18px; }
+.gameHeading small { background: #203139; border-radius: 20px; padding: 3px 9px; color: #a9c4c8; }
+.valleyCover { background: radial-gradient(circle at 85% 28%, #ffdea2 0 17px, transparent 18px), linear-gradient(#425c70, #b07558); }
+.valleyCover::before, .valleyCover::after { width: 100%; height: 88px; inset: auto 0 0; transform: none; border: 0; border-radius: 0; background: #375850; clip-path: polygon(0 55%,21% 29%,36% 48%,66% 10%,82% 34%,100% 18%,100% 100%,0 100%); }
+.valleyCover::after { background: #1c3737; height: 65px; transform: scaleX(-1); }
+.valleyCover .packMonogram, .valleyCover .coverTag { z-index: 1; color: #fff4d6; }
+.valleyCover .packMonogram { font-size: 26px; }
+.valleyCover .packMonogram span { color: #f7e6d2; }
+.farmVersion { margin-bottom: 16px; font-size: 13px; }
+.farmPicker, .farmReview li { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 12px 0; font-size: 13px; }
+.farmPicker code { display: block; margin-top: 6px; }
+.farmPicker div { min-width: 0; }
+.farmPicker button { flex-shrink: 0; }
+.farmReview { padding: 0; margin-top: 10px; }
+.farmReview li { border-top: 1px solid #30404a; padding: 9px 0; }
+.farmReview li span:last-child { color: #a7ddc1; text-align: right; }

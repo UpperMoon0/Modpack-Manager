@@ -1,5 +1,15 @@
 # Modpack Manager
 
+## Stardew Valley
+
+Select **My packs → Add pack → Stardew Valley**. Use the actual desktop game folder and a local `Stardew-NsTut.zip` with Content Patcher, OhoDavi portraits and the private Penny override. Keep the ZIP for repairs. A copy alongside the application is detected automatically.
+
+The [Stardew pack repository](https://github.com/UpperMoon0/Stardew-Valley-Modpack) documents local preparation. The Manager checks the stable release against its tag, verifies the mod index and checks SHA-256 before installing the official SMAPI payload when needed and the pinned Simple Logistics release. Internet access is required. The private files stay local.
+
+Close the game before applying changes. Existing mod settings are preserved except for enabling OhoDavi and disabling its Penny option so the override can load. Backups are stored in `.modpack-manager` under the game folder. Launch through SMAPI. Steam launch options are shown after setup on Windows. The Manager does not edit Steam settings.
+
+Minecraft and Stardew installations have separate library entries and release checks.
+
 ## Shared TFG release contract (1.0.19)
 
 Install new, update, repair and the CLI resolve the same stable pointer and

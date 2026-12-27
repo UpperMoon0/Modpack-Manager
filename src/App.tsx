@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { check, type Update } from "@tauri-apps/plugin-updater";
+import { StardewGroup, StardewWizard, readFarms, storeFarms, type Farm } from "./Stardew";
 import { tfgApi } from "./api";
 import { APP_UPDATE_INTERVAL_MS, ROOT_KEY } from "./channel";
 import { shouldNotifyAppUpdate } from "./appUpdate";
@@ -13,7 +14,7 @@ import type { FreshInstallPlan, FreshInstallResult, PatchProgress, PatchState, T
 
 type Page = "packs" | "activity" | "settings" | "details";
 type Tab = "overview" | "mods" | "history";
-type WizardStep = "choose" | "existing" | "location" | "review" | "installing" | "finish";
+type WizardStep = "stardew" | "choose" | "existing" | "location" | "review" | "installing" | "finish";
 interface PackView { data?: TfgPlanResponse; state?: PatchState | null; checkedAt?: string; error?: string; verifying?: boolean }
 const POLL_INTERVAL = 30 * 60 * 1000;
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -26,6 +27,12 @@ function packLabel(root: string) {
 function save(key: string, value: unknown) { localStorage.setItem(key, JSON.stringify(value)); }
 
 export default function App() {
+ const [farms, setFarms] = useState(readFarms);
+ const [selectedFarm, setSelectedFarm] = useState<Farm>();
+ function updateFarms(next: Farm[]) {
+  storeFarms(next);
+  setFarms(next);
+ }
  const [packs, setPacks] = useState(() => readLibrary(localStorage));
  const [selectedRoot, setSelectedRoot] = useState(() => localStorage.getItem(ROOT_KEY) ?? "");
  const [page, setPage] = useState<Page>("packs");
@@ -174,6 +181,7 @@ export default function App() {
  }
  function startWizard(mode: WizardStep = "choose", oldRoot?: string) {
   if (busy) return;
+  setSelectedFarm(undefined);
   setFolder(oldRoot ?? ""); setStep(mode); setReplaceRoot(oldRoot);
   setWizardError(""); setInstallPlan(null); setInstalled(null); setWizardOpen(true);
  }
@@ -291,13 +299,13 @@ export default function App() {
    <div className="sidebarFooter"><span className="sidebarAvatar">M</span><div><strong>Modpack Manager</strong><small>Version {appVersion}</small></div></div>
   </aside>
   <div className="mainArea">
-   <header className="topbar"><span>{title}</span><span className="topbarNote">TFG · NsTut</span></header>
+   <header className="topbar"><span>{title}</span><span className="topbarNote">NsTut</span></header>
    <main className="workspace">
     {error && <div className="notice error" role="alert"><span>{error}</span><button className="iconButton" aria-label="Dismiss message" onClick={() => setError("")}><Icon name="close" /></button></div>}
     {page === "packs" && <>
      <div className="pageHeading"><div><h1>My packs</h1><p>Your installations, ready when you are.</p></div><button className="primary" disabled={busy} onClick={() => startWizard()}><Icon name="plus" />Add pack</button></div>
-     {!packs.length ? <div className="emptyState"><span className="emptyIcon"><Icon name="packs" /></span><h2>Your first pack starts here</h2><p>Install the complete TFG pack or connect an installation you already use.</p><button className="primary" disabled={busy} onClick={() => startWizard()}>Add your first pack</button></div>
-      : <div className="packGrid">{packs.map((pack) => {
+     {!packs.length && !farms.length ? <div className="emptyState"><span className="emptyIcon"><Icon name="packs" /></span><h2>Your first pack starts here</h2><p>Choose Minecraft or Stardew Valley to get started.</p><button className="primary" disabled={busy} onClick={() => startWizard()}>Add your first pack</button></div>
+      : !!packs.length && <section aria-label="Minecraft"><h2 className="gameHeading">Minecraft <small>{packs.length}</small></h2><div className="packGrid">{packs.map((pack) => {
        const next = views[rootKey(pack.root)]; const status = packStatus(pack.root); const current = status === "Up to date";
        const ready = next?.data && !next.error && next.data.plan.items.length > 0 ? next.data : null;
        const checking = loading.includes(rootKey(pack.root));
@@ -315,7 +323,12 @@ export default function App() {
           <button className="textButton" onClick={() => selectPack(pack.root, true)}>Details →</button></div>
         </div>
        </article>;
-      })}</div>}
+      })}</div></section>}
+     <StardewGroup farms={farms} disabled={busy} openFolder={openFolder}
+       manage={farm => { startWizard("stardew"); setSelectedFarm(farm); }}
+       remove={farm => {
+        try { updateFarms(farms.filter(f => f !== farm)); } catch { setError("Could not update the library."); }
+       }} />
     </>}
     {page === "details" && selectedPack && <>
      <button className="backButton" onClick={() => setPage("packs")}><Icon name="arrow" />My packs</button>
@@ -349,9 +362,19 @@ export default function App() {
   {appUpdate && showUpdateToast && <aside className="updateToast" role="status"><div><strong>App update available</strong><span>Modpack Manager {appUpdate.version}</span></div><button className="textButton" onClick={() => { setPage("settings"); setShowUpdateToast(false); }}>View</button><button className="iconButton" aria-label="Dismiss update notification" onClick={() => setShowUpdateToast(false)}><Icon name="close" /></button></aside>}
   {(operation || appInstalling) && <div className="transferBar" role="status"><span className="transferIcon"><Icon name="download" /></span><div><strong>{operation?.title ?? "Updating Modpack Manager"}</strong><span>{appInstalling ? appUpdateStatus : progress?.message ?? "Preparing…"}</span></div>{operation && <progress max={Math.max(progress?.total ?? 1, 1)} value={progress?.current ?? 0} />}<button className="textButton" onClick={() => setPage(appInstalling ? "settings" : "activity")}>View {appInstalling ? "update" : "activity"} →</button></div>}
   <dialog ref={dialog} className="addDialog" aria-labelledby="wizard-title" onCancel={(event) => { if (validating) event.preventDefault(); else setWizardOpen(false); }}>
-   <div className="dialogHeading"><div><small>ADD PACK</small><h2 id="wizard-title">{step === "choose" ? "Make room for your next adventure" : step === "existing" ? (replaceRoot ? "Change installation folder" : "Use an existing installation") : step === "location" ? "Where should TFG live?" : step === "review" ? "Ready to install" : step === "installing" ? "Installing your pack" : "Your pack is ready"}</h2></div><button className="iconButton" disabled={validating} aria-label="Close Add pack" onClick={() => setWizardOpen(false)}><Icon name="close" /></button></div>
+   <div className="dialogHeading"><div><small>ADD PACK</small><h2 id="wizard-title">{step === "stardew" ? "Stardew Valley" : step === "choose" ? "Make room for your next adventure" : step === "existing" ? (replaceRoot ? "Change installation folder" : "Use an existing installation") : step === "location" ? "Where should TFG live?" : step === "review" ? "Ready to install" : step === "installing" ? "Installing your pack" : "Your pack is ready"}</h2></div><button className="iconButton" disabled={validating} aria-label="Close Add pack" onClick={() => setWizardOpen(false)}><Icon name="close" /></button></div>
    {wizardError && <div className="notice error" role="alert">{wizardError}</div>}
-   {step === "choose" && <div className="wizardChoices"><button autoFocus onClick={() => setStep("location")}><span className="choiceIcon"><Icon name="download" /></span><strong>Install new</strong><span>Get the complete TFG NsTut pack. No existing pack needed.</span></button><button onClick={() => setStep("existing")}><span className="choiceIcon"><Icon name="folder" /></span><strong>Use existing installation</strong><span>Connect a pack from Prism, CurseForge, or another launcher.</span></button></div>}
+   {step === "choose" && <div className="wizardChoices"><button autoFocus onClick={() => setStep("location")}><span className="choiceIcon"><Icon name="download" /></span><strong>Install new</strong><span>Get the complete Minecraft TFG NsTut pack. No existing pack needed.</span></button><button onClick={() => setStep("existing")}><span className="choiceIcon"><Icon name="folder" /></span><strong>Use existing installation</strong><span>Connect a Minecraft pack from Prism, CurseForge, or another launcher.</span></button>
+     <button onClick={() => setStep("stardew")}><span className="choiceIcon"><Icon name="packs" /></span><strong>Stardew Valley</strong><span>Install or update SMAPI, Content Patcher, portraits, Penny and Simple Logistics.</span></button></div>}
+   {wizardOpen && step === "stardew" && <StardewWizard initial={selectedFarm} busy={busy} setValidating={setValidating}
+     begin={beginOperation} end={finishOperation}
+     failed={(root,message) => log(root,"Stardew Valley","error",message)}
+     save={(farm,detail,backup) => {
+       updateFarms([farm, ...farms.filter(f => rootKey(f.root) !== rootKey(farm.root))]);
+       log(farm.root,"Stardew Valley","success",detail,backup);
+     }}
+     back={() => {setSelectedFarm(undefined); setStep("choose");}}
+     close={() => {setWizardOpen(false); setPage("packs");}} />}
    {(step === "existing" || step === "location") && <><p>{step === "existing" ? "Choose the game folder containing mods and config inside your TFG instance." : "Choose a parent folder. We’ll create a new TerraFirmaGreg-NsTut folder inside it with the complete pack and a Prism Launcher import ZIP."}</p><label>{step === "existing" ? "Game folder" : "Parent folder"}<div className="pathRow"><input autoFocus aria-label={step === "existing" ? "Game folder" : "Parent folder"} value={folder} disabled={validating} spellCheck={false} placeholder={step === "existing" ? "Your instance’s .minecraft or minecraft folder" : "Folder that will contain the new pack"} onChange={(event) => { setFolder(event.target.value); setWizardError(""); }} /><button className="secondary" disabled={validating} onClick={() => void browseFolder()}>Browse</button></div></label><div className="dialogActions"><button className="textButton" disabled={validating} onClick={() => { setStep("choose"); setWizardError(""); setReplaceRoot(undefined); setFolder(""); }}>Back</button><button className="primary" disabled={validating || busy || !folder.trim()} onClick={() => void validateFolder()}>{validating ? "Checking folder…" : step === "existing" ? "Add installation" : "Continue"}</button></div></>}
    {step === "review" && installPlan && <><div className="installSummary"><span className="choiceIcon"><Icon name="packs" /></span><div><strong>TerraFirmaGreg · NsTut</strong><p>{installPlan.version} · Minecraft {installPlan.minecraftVersion}</p></div></div><dl><dt>Install location</dt><dd><code>{installPlan.destination}</code></dd><dt>Play with</dt><dd>Prism Launcher · Forge {installPlan.forgeVersion}</dd></dl><p>All pack files will be downloaded and verified. Allow space for the pack and its import ZIP.</p><div className="dialogActions"><button className="textButton" disabled={busy} onClick={() => setStep("location")}>Back</button><button className="primary" disabled={busy} onClick={() => void freshInstall()}>Install pack</button></div></>}
    {step === "installing" && <><p>{progress?.message ?? "Preparing your download…"}</p><progress max={Math.max(progress?.total ?? 1, 1)} value={progress?.current ?? 0} /><p className="muted">You can keep using the Manager while this runs.</p><button className="secondary" onClick={() => setWizardOpen(false)}>Continue in background</button></>}
