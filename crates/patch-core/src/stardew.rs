@@ -131,17 +131,14 @@ fn validate(root: &Path) -> Result<()> {
 }
 
 type Files = BTreeMap<PathBuf, Vec<u8>>;
-fn private_files(archive: &Path, expected: &str) -> Result<Files> {
-    let file = File::open(archive).context("Choose the Stardew-NsTut.zip pack file")?;
-    ensure!(
-        file.metadata()?.len() <= 64 * 1024 * 1024,
-        "Unexpected pack size"
-    );
+fn private_files(archive: &[u8], expected: &str) -> Result<Files> {
+    let file = Cursor::new(archive);
+    ensure!(archive.len() <= 64 * 1024 * 1024, "Unexpected pack size");
     let mut zip = ZipArchive::new(file)?;
     let index = read_entry(&mut zip, "files.json", 65536)?;
     ensure!(
         hash(&index) == expected,
-        "This is not the verified Stardew pack. Choose Stardew-NsTut.zip."
+        "This is not the verified Stardew pack."
     );
     let files: BTreeMap<String, String> = serde_json::from_slice(&index)?;
     let mut result = Files::new();
@@ -164,9 +161,9 @@ fn private_files(archive: &Path, expected: &str) -> Result<Files> {
     Ok(result)
 }
 
-fn payload(archive: &Path, loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
-    let mut result = private_files(archive, &pack.local_index)?;
-    let mut logistics = ZipArchive::new(Cursor::new(&pack.logistics))?;
+fn payload(loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
+    let mut result = private_files(&pack.archive, &pack.local_index)?;
+    let mut logistics = ZipArchive::new(Cursor::new(pack.logistics.as_slice()))?;
     for name in ["manifest.json", "NsTut.Automation.dll"] {
         let rel = format!("NsTut.Automation/{name}");
         result.insert(
@@ -288,7 +285,7 @@ pub async fn resolve(root: &Path) -> Result<Pack> {
     channel::resolve(loader_state(root)?.1).await
 }
 
-fn inspect(root: &Path, archive: &Path, pack: &Pack) -> Result<(StardewPlan, Files)> {
+fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Files)> {
     validate(root)?;
     let mods = checked(root, Path::new("Mods"))?;
     if mods.exists() {
@@ -357,7 +354,7 @@ fn inspect(root: &Path, archive: &Path, pack: &Pack) -> Result<(StardewPlan, Fil
     fingerprint.update(root.as_os_str().as_encoded_bytes());
     fingerprint.update(&pack.digest);
     fingerprint.update(&pack.version);
-    for (rel, mut bytes) in payload(archive, install_loader, root, pack)? {
+    for (rel, mut bytes) in payload(install_loader, root, pack)? {
         let path = checked(root, &rel)?;
         let previous = if path.exists() {
             ensure!(
@@ -477,11 +474,11 @@ fn commit(root: &Path, changes: Files, manager: &Path) -> Result<PathBuf> {
     Ok(backup)
 }
 
-pub fn plan(root: &Path, archive: &Path, pack: &Pack) -> Result<StardewPlan> {
-    Ok(inspect(root, archive, pack)?.0)
+pub fn plan(root: &Path, pack: &Pack) -> Result<StardewPlan> {
+    Ok(inspect(root, pack)?.0)
 }
 
-pub fn apply(root: &Path, archive: &Path, expected: &str, pack: &Pack) -> Result<StardewPlan> {
+pub fn apply(root: &Path, expected: &str, pack: &Pack) -> Result<StardewPlan> {
     validate(root)?;
     let manager = checked(root, Path::new(".modpack-manager"))?;
     fs::create_dir_all(&manager)?;
@@ -492,7 +489,7 @@ pub fn apply(root: &Path, archive: &Path, expected: &str, pack: &Pack) -> Result
         .open(checked(root, Path::new(".modpack-manager/stardew.lock"))?)?;
     lock.try_lock_exclusive()
         .context("Another Stardew installation is running")?;
-    let (mut review, changes) = inspect(root, archive, pack)?;
+    let (mut review, changes) = inspect(root, pack)?;
     ensure!(
         review.fingerprint == expected,
         "The release or game files changed. Review the pack again."
@@ -539,16 +536,15 @@ mod tests {
             .unwrap();
         zip.write_all(br#"{"../../example":"bad"}"#).unwrap();
         zip.finish().unwrap();
-        assert!(private_files(&file, "untrusted").is_err());
+        assert!(private_files(&fs::read(file).unwrap(), "untrusted").is_err());
     }
 
     #[tokio::test]
-    #[ignore = "requires a local private pack and a game installation, read only"]
+    #[ignore = "requires a configured broker and a game installation, read only"]
     async fn private_profile_smoke() {
-        let archive = PathBuf::from(std::env::var_os("STARDEW_PACK").unwrap());
         let game = PathBuf::from(std::env::var_os("STARDEW_GAME").unwrap());
         let pack = channel::resolve(true).await.unwrap();
-        let preview = plan(&game, &archive, &pack).unwrap();
+        let preview = plan(&game, &pack).unwrap();
         println!("{preview:?}");
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -565,11 +561,11 @@ mod tests {
         ] {
             fs::copy(game.join(name), root.join(name)).unwrap();
         }
-        let fresh = plan(root, &archive, &pack).unwrap();
+        let fresh = plan(root, &pack).unwrap();
         assert!(fresh.components.iter().all(|c| c.changes > 0));
-        apply(root, &archive, &fresh.fingerprint, &pack).unwrap();
+        apply(root, &fresh.fingerprint, &pack).unwrap();
         assert!(root.join(LOADER).is_file());
-        assert_eq!(plan(root, &archive, &pack).unwrap().changes, 0);
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
         let mods = root.join("Mods");
         let config = mods.join(ART).join("config.json");
         fs::write(&config, br#"{"Penny":"enabled","Alex":"disabled"}"#).unwrap();
@@ -577,12 +573,12 @@ mod tests {
         fs::write(mods.join("unrelated"), b"keep").unwrap();
         let dll = mods.join("NsTut.Automation/NsTut.Automation.dll");
         fs::write(&dll, b"old").unwrap();
-        let repair = plan(root, &archive, &pack).unwrap();
+        let repair = plan(root, &pack).unwrap();
         assert_eq!(repair.changes, 2);
         fs::write(&dll, b"changed").unwrap();
-        assert!(apply(root, &archive, &repair.fingerprint, &pack).is_err());
-        let review = plan(root, &archive, &pack).unwrap();
-        let result = apply(root, &archive, &review.fingerprint, &pack).unwrap();
+        assert!(apply(root, &repair.fingerprint, &pack).is_err());
+        let review = plan(root, &pack).unwrap();
+        let result = apply(root, &review.fingerprint, &pack).unwrap();
         assert_eq!(
             fs::read(
                 result
@@ -601,6 +597,6 @@ mod tests {
             fs::read(mods.join("NsTut.Automation/config.json")).unwrap(),
             b"{}"
         );
-        assert_eq!(plan(root, &archive, &pack).unwrap().changes, 0);
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
     }
 }

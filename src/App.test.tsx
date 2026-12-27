@@ -232,23 +232,23 @@ it("shows a finished failure state when checking the pack fails", async () => {
 
 describe("Stardew packs", () => {
  it("reviews the correct target, confirms changes and keeps game groups separate after restart", async () => {
-  const root="D:/SteamLibrary/steamapps/common/Stardew Valley", archive="D:/Stardew-NsTut.zip";
+  const root="D:/SteamLibrary/steamapps/common/Stardew Valley";
   const result={version:"1.6.15-nstut.1",components:[
     {name:"SMAPI", installed:null,target:"4.5.2", changes:4},
     {name:"Simple Logistics", installed:"0.9.2",target:"0.10.0",changes:2}
   ], changes:6, fingerprint:"checked-files", launcher:root+"/StardewModdingAPI.exe", backup:root+"/.modpack-manager/test"};
-  mocks.invoke.mockResolvedValue("1.6.15-nstut.2").mockResolvedValueOnce([root,archive]).mockResolvedValueOnce(result).mockResolvedValueOnce(result);
+  mocks.invoke.mockResolvedValue("1.6.15-nstut.2").mockResolvedValueOnce(root).mockResolvedValueOnce(result).mockResolvedValueOnce(result);
   localStorage.setItem(PACKS_KEY,JSON.stringify([{root:"D:/Minecraft"}]));
   const app=render(<App />);
   fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
   fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
-  await screen.findByText(archive);
+  await screen.findByText(root);
   fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
   await screen.findByText("Simple Logistics");
-  expect(mocks.invoke).toHaveBeenLastCalledWith("stardew_pack",{root,archive,expected:null});
+  expect(mocks.invoke).toHaveBeenLastCalledWith("stardew_pack",{root,expected:null});
   fireEvent.click(screen.getByRole("button",{name:"Install pack"}));
   await screen.findByText("Installation complete.");
-  expect(mocks.invoke).toHaveBeenNthCalledWith(3,"stardew_pack",{root,archive,expected:"checked-files"});
+  expect(mocks.invoke).toHaveBeenNthCalledWith(3,"stardew_pack",{root,expected:"checked-files"});
   fireEvent.click(screen.getByRole("button",{name:"View my packs"}));
   app.unmount();
   render(<App />);

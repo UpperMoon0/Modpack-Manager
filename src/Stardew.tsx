@@ -5,8 +5,8 @@ import { Icon } from "./Icon";
 import { rootKey } from "./library";
 
 const KEY = "modpack-manager.stardew";
-export interface Farm { root: string; archive: string; launcher: string; logistics: string; version: string }
-type Location = Pick<Farm, "root" | "archive">;
+export interface Farm { root: string; launcher: string; logistics: string; version: string }
+type Location = Pick<Farm, "root">;
 interface Review {
   version: string;
   components: { name: string; installed: string | null; target: string; changes: number }[];
@@ -19,7 +19,7 @@ interface Review {
 export function readFarms(): Farm[] {
   try {
     const stored = JSON.parse(localStorage.getItem(KEY) ?? "[]");
-    return Array.isArray(stored) ? stored.filter(f => f && ["root", "archive", "launcher", "logistics", "version"].every(k => typeof f[k] === "string" && f[k])) : [];
+    return Array.isArray(stored) ? stored.filter(f => f && ["root", "launcher", "logistics", "version"].every(k => typeof f[k] === "string" && f[k])) : [];
   } catch { return []; }
 }
 export function storeFarms(farms: Farm[]) {
@@ -79,22 +79,21 @@ interface WizardProps {
   close(): void;
 }
 export function StardewWizard({ initial, busy, setValidating, begin, end, save, failed, back, close }: WizardProps) {
-  const [paths, setPaths] = useState<Location>(initial ?? {root:"",archive:""});
+  const [paths, setPaths] = useState<Location>(initial ?? {root:""});
   const [review, setReview] = useState<Review>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState<Review>();
   useEffect(() => {
     let active = true;
-    if (!initial) void invoke<[string | null,string | null]>("stardew_defaults").then(([root, archive]) => {
-      if (active) setPaths(p => ({ root:p.root || root || "", archive:p.archive || archive || "" }));
+    if (!initial) void invoke<string | null>("stardew_defaults").then((root) => {
+      if (active) setPaths(p => ({ root:p.root || root || "" }));
     }).catch(() => { /* Manual selection is always available. */ });
     return () => { active = false; };
   }, [initial]);
   async function choose(key: keyof Location) {
     try {
-      const result = await open(key === "root" ? {directory:true, title:"Choose the Stardew Valley game folder"}
-        : {title:"Choose Stardew-NsTut.zip",filters:[{name:"Stardew pack",extensions:["zip"]}]});
+      const result = await open({directory:true, title:"Choose the Stardew Valley game folder"});
       if (typeof result === "string") {
         setPaths(previous => ({...previous,[key]:result}));
         setReview(undefined); setError("");
@@ -102,16 +101,16 @@ export function StardewWizard({ initial, busy, setValidating, begin, end, save, 
     } catch (cause) { setError(String(cause)); }
   }
   async function run() {
-    const {root,archive} = paths;
-    if (busy || pending || !root || !archive) return;
+    const {root} = paths;
+    if (busy || pending || !root) return;
     if (review && !begin(root, "Installing Stardew Valley pack")) return;
     setValidating(true); setPending(review ? "Installing and verifying files…" : "Checking game and pack files…"); setError("");
     try {
-      const data = await invoke<Review>("stardew_pack", {root, archive, expected:review?.fingerprint ?? null});
+      const data = await invoke<Review>("stardew_pack", {root, expected:review?.fingerprint ?? null});
       if (!review) { setReview(data); return; }
       const logistics=data.components.find(c => c.name==="Simple Logistics");
       if (!logistics) throw new Error("The release does not declare Simple Logistics.");
-      save({root,archive,version:data.version,launcher:data.launcher,logistics:logistics.target},
+      save({root,version:data.version,launcher:data.launcher,logistics:logistics.target},
         data.changes ? `Installed or repaired ${data.changes} files.` : "Verified all managed files.",data.backup);
       setDone(data);
     } catch (cause) {
@@ -131,11 +130,11 @@ export function StardewWizard({ initial, busy, setValidating, begin, end, save, 
   </>;
   return <>
     <p>Portraits &amp; Logistics · NsTut edition</p>
-    <p className="muted">Close Stardew Valley first. Choose the game folder and your private ZIP with Content Patcher and artwork. SMAPI and Simple Logistics come from the stable release.</p>
-    {(["root","archive"] as const).map(key => <div className="farmPicker" key={key}>
-      <div><strong>{key==="root"?"Game folder":"Pack file"}</strong><code>{paths[key] || (key==="root"?"Stardew Valley":"Stardew-NsTut.zip")}</code></div>
-      <button className="secondary" disabled={!!pending} onClick={() => void choose(key)}>{key==="root"?"Choose folder":"Choose ZIP"}</button>
-    </div>)}
+    <p className="muted">Close Stardew Valley first. Choose the game folder. Manager downloads Content Patcher, OhoDavi portraits, the Penny patch and Simple Logistics, plus SMAPI if needed.</p>
+    <div className="farmPicker">
+      <div><strong>Game folder</strong><code>{paths.root || "Stardew Valley"}</code></div>
+      <button className="secondary" disabled={!!pending} onClick={() => void choose("root")}>Choose folder</button>
+    </div>
     {error && <div role="alert" className="notice error">{error}</div>}
     {review && <><p>Stable release · {review.version}</p><ul className="farmReview">{review.components.map(c => <li key={c.name}><span>{c.name}</span>
       <span>{c.installed ?? "Missing"}{c.target !== "Keep" && c.installed !== c.target ? " → " + c.target : ""}{c.changes && c.installed === c.target ? " · Repair" : ""}</span></li>)}</ul>
@@ -143,7 +142,7 @@ export function StardewWizard({ initial, busy, setValidating, begin, end, save, 
       <p className="muted">The Penny patch handles portraits and sprites. OhoDavi’s Penny option stays disabled.</p></>}
     {pending && <p role="status">{pending}</p>}
     <div className="dialogActions"><button className="textButton" disabled={!!pending} onClick={back}>Back</button>
-      <button className="primary" disabled={busy || !!pending || !paths.root || !paths.archive} onClick={() => void run()}>
+      <button className="primary" disabled={busy || !!pending || !paths.root} onClick={() => void run()}>
         {!review ? "Review pack" : review.changes ? (initial ? "Apply changes" : "Install pack") : initial ? "Finish check" : "Add installation"}
       </button></div>
   </>;

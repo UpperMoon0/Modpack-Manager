@@ -1,10 +1,9 @@
 use super::{hash, version, MODS};
-use crate::source::{load_bytes, load_text_fresh};
+use crate::source::load_bytes;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
-const REPO: &str = "https://raw.githubusercontent.com/UpperMoon0/Stardew-Valley-Modpack/refs";
 #[derive(Deserialize, PartialEq, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Release {
@@ -14,6 +13,7 @@ struct Release {
     overlay_version: String,
     source_ref: String,
     managed_mods_sha256: String,
+    archive_sha256: String,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,7 +37,8 @@ pub struct Pack {
     pub digest: String,
     pub local_index: String,
     pub versions: Vec<String>,
-    pub logistics: Vec<u8>,
+    pub archive: Arc<Vec<u8>>,
+    pub logistics: Arc<Vec<u8>>,
     pub installer: Option<Arc<Vec<u8>>>,
 }
 
@@ -110,48 +111,91 @@ fn check_catalog(pointer: &Release, bytes: &[u8]) -> Result<Catalog> {
     Ok(c)
 }
 
-async fn download(item: &Mod) -> Result<Vec<u8>> {
-    let data = load_bytes(item.url.as_deref().context("Missing download URL")?).await?;
-    ensure!(
-        data.len() <= 64 * 1024 * 1024 && Some(hash(&data)) == item.sha256,
-        "Checksum mismatch for {}",
-        item.id
-    );
-    Ok(data)
-}
+// Cache one verified payload per component between preview and confirmation.
+type Cache = Mutex<Option<(String, Arc<Vec<u8>>)>>;
+static SMAPI: Cache = Mutex::new(None);
+static LOGISTICS: Cache = Mutex::new(None);
+static ARCHIVE: Cache = Mutex::new(None);
 
-// Keep the verified installer between preview and confirmation, never credentials.
-type CachedInstaller = (String, Arc<Vec<u8>>);
-static CACHE: Mutex<Option<CachedInstaller>> = Mutex::new(None);
-async fn installer(item: &Mod) -> Result<Arc<Vec<u8>>> {
-    let key = item.sha256.as_ref().context("Missing SMAPI digest")?;
-    if let Some((digest, data)) = CACHE.lock().unwrap().as_ref() {
+async fn verified(
+    cache: &Cache,
+    key: &str,
+    name: &str,
+    source: impl std::future::Future<Output = Result<Vec<u8>>>,
+) -> Result<Arc<Vec<u8>>> {
+    if let Some((digest, data)) = cache.lock().unwrap().as_ref() {
         if key == digest {
             return Ok(data.clone());
         }
     }
-    let bytes = Arc::new(download(item).await?);
-    *CACHE.lock().unwrap() = Some((key.clone(), bytes.clone()));
+    let data = source.await?;
+    ensure!(
+        data.len() <= 64 * 1024 * 1024 && hash(&data) == key,
+        "Checksum mismatch for {name}"
+    );
+    let bytes = Arc::new(data);
+    *cache.lock().unwrap() = Some((key.to_owned(), bytes.clone()));
     Ok(bytes)
 }
 
-async fn stable() -> Result<(Release, Catalog)> {
-    let text = load_text_fresh(&format!("{REPO}/heads/nstut/stable/nstut/release.json"))
-        .await
-        .context("Could not check Stardew stable release")?;
-    let release = check_pointer(&text)?;
-    let tag = format!("{REPO}/tags/{}/nstut", release.source_ref);
-    let pinned: Release =
-        serde_json::from_slice(&load_bytes(&format!("{tag}/release.json")).await?)?;
+async fn download(item: &Mod, cache: &Cache) -> Result<Arc<Vec<u8>>> {
+    let url = item.url.as_deref().context("Missing download URL")?;
+    let digest = item
+        .sha256
+        .as_deref()
+        .context("Missing download checksum")?;
+    verified(cache, digest, &item.id, load_bytes(url)).await
+}
+
+#[derive(Deserialize)]
+struct Channel {
+    release: String,
+    catalog: String,
+    ticket: String,
+}
+
+async fn fetch(path: &str, limit: usize) -> Result<Vec<u8>> {
+    let base = option_env!("MODPACK_MANAGER_STARDEW_BROKER")
+        .context("Stardew is unavailable in this build. Install the configured Manager.")?;
     ensure!(
-        release == pinned,
-        "Stardew stable pointer differs from its release tag"
+        base.starts_with("https://") && base.ends_with('/'),
+        "Invalid Stardew service configuration"
     );
-    let catalog = check_catalog(
-        &release,
-        &load_bytes(&format!("{tag}/managed-mods.json")).await?,
-    )?;
-    Ok((release, catalog))
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(60))
+        .build()?;
+    let safe = |e: reqwest::Error| e.without_url();
+    let mut response = client
+        .get(format!("{base}{path}"))
+        .send()
+        .await
+        .map_err(safe)?;
+    ensure!(
+        response.status().is_success(),
+        "Stardew service returned {}",
+        response.status().as_u16()
+    );
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(safe)? {
+        ensure!(
+            bytes.len() + chunk.len() <= limit,
+            "Oversized Stardew response"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn stable() -> Result<(Release, Catalog, String)> {
+    let data: Channel = serde_json::from_slice(&fetch("stable", 131072).await?)?;
+    let release = check_pointer(&data.release)?;
+    let catalog = check_catalog(&release, data.catalog.as_bytes())?;
+    ensure!(
+        data.ticket.len() == 64 && data.ticket.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid download ticket"
+    );
+    Ok((release, catalog, data.ticket))
 }
 
 pub async fn latest() -> Result<String> {
@@ -159,10 +203,17 @@ pub async fn latest() -> Result<String> {
 }
 
 pub async fn resolve(need_loader: bool) -> Result<Pack> {
-    let (release, catalog) = stable().await?;
-    let logistics = download(&catalog.mods[MODS.len()]).await?;
+    let (release, catalog, ticket) = stable().await?;
+    let archive = verified(
+        &ARCHIVE,
+        &release.archive_sha256,
+        "Stardew pack",
+        fetch(&format!("artifact/{ticket}"), 32 * 1024 * 1024),
+    )
+    .await?;
+    let logistics = download(&catalog.mods[MODS.len()], &LOGISTICS).await?;
     let installer = if need_loader {
-        Some(installer(&catalog.mods[0]).await?)
+        Some(download(&catalog.mods[0], &SMAPI).await?)
     } else {
         None
     };
@@ -171,6 +222,7 @@ pub async fn resolve(need_loader: bool) -> Result<Pack> {
         digest: release.managed_mods_sha256,
         local_index: catalog.private_index_sha256,
         versions: catalog.mods.into_iter().map(|m| m.version).collect(),
+        archive,
         logistics,
         installer,
     })
@@ -179,9 +231,30 @@ pub async fn resolve(need_loader: bool) -> Result<Pack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn cache_only_reuses_verified_bytes_for_the_same_hash() {
+        let cache = Mutex::new(None);
+        let key = hash(b"ok");
+        assert!(verified(&cache, &key, "test", async { Ok(vec![]) })
+            .await
+            .is_err());
+        let data = verified(&cache, &key, "test", async { Ok(b"ok".to_vec()) })
+            .await
+            .unwrap();
+        let cached = verified(&cache, &key, "test", async { panic!() })
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&data, &cached));
+        assert!(
+            verified(&cache, &hash(b"new"), "test", async { Ok(b"ok".to_vec()) })
+                .await
+                .is_err()
+        );
+    }
+
     #[test]
     fn reject_moving_refs_and_replaced_catalog() {
-        let pointer = r#"{"schemaVersion":1,"baseRef":"1.6.15","branch":"nstut/1.6.15","overlayVersion":"1.6.15-nstut.1","sourceRef":"nstut-1.6.15.1","managedModsSha256":"invalid"}"#;
+        let pointer = r#"{"schemaVersion":1,"baseRef":"1.6.15","branch":"nstut/1.6.15","overlayVersion":"1.6.15-nstut.1","sourceRef":"nstut-1.6.15.1","managedModsSha256":"invalid","archiveSha256":"bad"}"#;
         assert!(check_pointer(&pointer.replace("nstut-1.6.15.1", "main")).is_err());
         assert!(check_catalog(&check_pointer(pointer).unwrap(), b"{}").is_err());
     }

@@ -155,12 +155,12 @@ fn format_error(error: anyhow::Error) -> String {
 }
 
 #[tauri::command]
-async fn stardew_pack(root: PathBuf, archive: PathBuf, expected: Option<String>) -> Result<patch_core::stardew::StardewPlan, String> {
+async fn stardew_pack(root: PathBuf, expected: Option<String>) -> Result<patch_core::stardew::StardewPlan, String> {
     let pack = patch_core::stardew::resolve(&root).await.map_err(format_error)?;
     tauri::async_runtime::spawn_blocking(move || {
         match expected {
-            Some(fingerprint) => patch_core::stardew::apply(&root, &archive, &fingerprint, &pack),
-            None => patch_core::stardew::plan(&root, &archive, &pack),
+            Some(fingerprint) => patch_core::stardew::apply(&root, &fingerprint, &pack),
+            None => patch_core::stardew::plan(&root, &pack),
         }.map_err(format_error)
     }).await.map_err(|error| error.to_string())?
 }
@@ -171,10 +171,7 @@ async fn latest_stardew() -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn stardew_defaults() -> (Option<PathBuf>, Option<PathBuf>) {
-    let archive = std::env::current_exe().ok()
-        .and_then(|p| p.parent().map(|d| d.join("Stardew-NsTut.zip")))
-        .filter(|p| p.is_file());
+async fn stardew_defaults() -> Option<PathBuf> {
     let mut libraries = Vec::new();
     if cfg!(windows) {
         for drive in 'C'..='Z' {
@@ -191,7 +188,7 @@ async fn stardew_defaults() -> (Option<PathBuf>, Option<PathBuf>) {
         .find(|p| p.join("Stardew Valley.dll").is_file());
     #[cfg(windows)]
     let game = game.map(|p| PathBuf::from(p.to_string_lossy().replace('/', "\\")));
-    (game, archive)
+    game
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
