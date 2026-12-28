@@ -389,6 +389,7 @@ describe("Multi-game library",()=>{
  });
  it("filters the library, opens a game from Discover and remembers density",async()=>{
   render(<App/>);
+  expect(screen.queryByText(/^games$/i)).toBeNull();
   fireEvent.click(screen.getByRole("radio",{name:"Stardew Valley"}));
   expect(screen.queryByRole("region",{name:"Minecraft"})).toBeNull();
   fireEvent.change(screen.getByRole("searchbox",{name:"Search packs"}),{target:{value:"unknown"}});

@@ -174,17 +174,11 @@ dd { margin: 0 0 8px; font-size: 12px; }
 body { color:#edf3f6; }
 p, small, .lastChecked, .muted { color:var(--muted); }
 h1 { font-size:32px; }
-button, .packCard, .sideGames a { transition:background .16s,color .16s,border-color .16s,box-shadow .16s; }
+button, .packCard { transition:background .16s,color .16s,border-color .16s,box-shadow .16s; }
 button:not(:disabled):active { transform:translateY(1px); }
 .sidebar { gap:30px; background:#10161d; padding:26px 15px 18px; overflow-y:auto; }
 .brandMark { background:var(--accent); color:var(--ink); border:none; }
-.navItem.active, .sideGames .selected { background:#173732; border-color:transparent; color:#81eccf; }
-.sideGames { display:grid; gap:4px; border-top:1px solid var(--line); padding-top:24px; }
-.sideGames small { font-size:10px; letter-spacing:.14em; margin:0 12px 8px; }
-.sideGames a { display:flex; gap:10px; align-items:center; padding:12px; font-size:13px; border-radius:8px; text-decoration:none; color:#bdcad2; }
-.sideGames a:hover { background:#202b33; }
-.sideGames a span { margin-left:auto; color:#9fb0bb; font-size:12px; }
-.sideGames svg { width:17px; }
+.navItem.active { background:#173732; border-color:transparent; color:#81eccf; }
 .topbar { background:transparent; height:56px; }
 .topbarNote { display:flex; align-items:center; gap:8px; color:var(--muted); }
 .topbarNote .statusDot { background:var(--accent); }
@@ -271,8 +265,8 @@ progress { accent-color:var(--accent); }
 .locations { display:grid; margin-top:16px; max-height:105px; overflow:auto; }
 .locations button { overflow-wrap:anywhere; text-align:left; }
 @keyframes appear { from { opacity:0; transform:translateY(5px); } to { opacity:1; transform:none; } }
-@media(max-width:960px) { .libraryGroups.paired { grid-template-columns:1fr; } .detailBanner > div { max-width:68%; } .tabs { gap:0 14px; } .sideGames a { padding:10px 5px; font-size:12px; } }
-@media(max-width:650px) { .sideGames {display:none;} .gameChoices {grid-template-columns:1fr;} .detailBanner > div {max-width:90%;} }
+@media(max-width:960px) { .libraryGroups.paired { grid-template-columns:1fr; } .detailBanner > div { max-width:68%; } .tabs { gap:0 14px; } }
+@media(max-width:650px) { .gameChoices {grid-template-columns:1fr;} .detailBanner > div {max-width:90%;} }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } }
 
 .welcome { margin-top:24px; overflow:hidden; padding:0 0 34px; border-style:solid; }

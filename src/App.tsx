@@ -466,7 +466,6 @@ export default function App() {
       <Icon name={icon} />{label}{destination==="downloads" && (busy || jobs.length>0) && <span className="notificationDot"/>}{destination === "settings" && appUpdate && <span className="notificationDot" aria-label="App update available" />}
      </button>)}
    </nav>
-   <div className="sideGames"><small>GAMES</small>{gameIds.map(id=><a href="#library" key={id} className={page==="packs"&&filter===id?"selected":""} onClick={e=>{e.preventDefault();setPage("packs");setFilter(id);setSearch("");}}><Icon name={games[id].icon}/>{games[id].name}<span>{id==="minecraft"?packs.length:farms.length}</span></a>)}</div>
    <div className="sidebarFooter"><span className="sidebarAvatar">M</span><div><strong>Modpack Manager</strong><small>Version {appVersion}</small></div></div>
   </aside>
   <div className="mainArea">
