@@ -146,18 +146,16 @@ fn validate(root: &Path) -> Result<()> {
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 impl Pack {
     fn mods(&self) -> impl Iterator<Item = (&str, &str, &str)> {
-        MODS.into_iter().chain(
-            self.extras
-                .iter()
-                .map(|(f, i, n)| (f.as_str(), i.as_str(), n.as_str())),
-        )
+        self.entries
+            .iter()
+            .map(|(f, i, n)| (f.as_str(), i.as_str(), n.as_str()))
     }
 }
 
 fn private_files(
     archive: &[u8],
     expected: &str,
-    extras: &[(String, String, String)],
+    entries: &[(String, String, String)],
 ) -> Result<Files> {
     let file = Cursor::new(archive);
     ensure!(archive.len() <= 64 * 1024 * 1024, "Unexpected pack size");
@@ -172,10 +170,10 @@ fn private_files(
     for (name, sha) in files {
         let rel = Path::new(&name);
         ensure!(
-            MODS[..3]
+            entries
                 .iter()
-                .map(|m| m.0)
-                .chain(extras.iter().map(|m| m.0.as_str()))
+                .filter(|m| m.1 != "NsTut.Automation")
+                .map(|m| m.0.as_str())
                 .any(|folder| rel.starts_with(Path::new("Mods").join(folder)))
                 && name
                     .split('/')
@@ -194,14 +192,16 @@ fn private_files(
 }
 
 fn payload(loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
-    let mut result = private_files(&pack.archive, &pack.local_index, &pack.extras)?;
-    let mut logistics = ZipArchive::new(Cursor::new(pack.logistics.as_slice()))?;
-    for name in ["manifest.json", "NsTut.Automation.dll"] {
-        let rel = format!("NsTut.Automation/{name}");
-        result.insert(
-            Path::new("Mods").join(&rel),
-            read_entry(&mut logistics, &rel, 16000000)?,
-        );
+    let mut result = private_files(&pack.archive, &pack.local_index, &pack.entries)?;
+    if let Some(zip) = &pack.logistics {
+        let mut logistics = ZipArchive::new(Cursor::new(zip.as_slice()))?;
+        for name in ["manifest.json", "NsTut.Automation.dll"] {
+            let rel = format!("NsTut.Automation/{name}");
+            result.insert(
+                Path::new("Mods").join(&rel),
+                read_entry(&mut logistics, &rel, 16000000)?,
+            );
+        }
     }
     for (i, (folder, id, ..)) in pack.mods().enumerate() {
         let bytes = result

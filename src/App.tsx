@@ -404,8 +404,8 @@ export default function App() {
      try{
       const data=await invoke<Review>("stardew_pack",{root,expected:job.fingerprint});
       const logistics=data.components.find(c=>c.name==="Simple Logistics");
-      if(!logistics)throw new Error("Missing Simple Logistics metadata.");
-      const updated={root,version:data.version,launcher:data.launcher,logistics:logistics.target,
+      if(!data.components.length)throw new Error("Missing pack metadata.");
+      const updated={root,version:data.version,launcher:data.launcher,logistics:logistics?.target ?? null,
        components:data.components.map(c=>({name:c.name,version:c.target==="Keep"?c.installed:c.target}))};
       currentFarms=currentFarms.map(f=>rootKey(f.root)===rootKey(root)?updated:f);
       log(root,"Updated Portraits & Logistics","success",data.changes+" files changed.",data.backup,game);
