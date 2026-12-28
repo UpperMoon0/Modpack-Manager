@@ -1,33 +1,36 @@
-# Code signing policy
+# Verify a download
 
-Modpack Manager treats Windows Authenticode signing and Tauri updater signing as two separate trust boundaries.
+Find the version in the [updater feed](https://raw.githubusercontent.com/UpperMoon0/Modpack-Manager/refs/heads/main/updater-v2/latest.json) and open the matching tag in [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases). Download the installer and its checksum list from that same release.
 
-## Windows Authenticode signing
+## Windows
 
-Windows Authenticode signing is optional and independent from Tauri updater signing.
+In PowerShell, replace the placeholder with your downloaded file name. For an MSI, use the MSI file name instead.
 
-When both GitHub Actions secrets are configured:
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\<installer>.exe'
+Get-Content -LiteralPath '.\SHA256SUMS-windows.txt'
+```
 
-- `WINDOWS_CERTIFICATE`: base64-encoded PFX bytes;
-- `WINDOWS_CERTIFICATE_PASSWORD`: PFX import password;
+Compare the hash with the entry for that exact file. A matching checksum helps detect damage or a mix-up between releases. Stop if it differs.
 
-release CI imports the certificate, requires a private Code Signing certificate with a valid Windows trust chain and Code Signing EKU, configures SHA-256 signing with a timestamp service, and verifies the generated EXE and MSI with `Get-AuthenticodeSignature` before publishing the draft release.
+## Linux
 
-If neither Windows certificate secret is configured, release CI skips Authenticode and publishes the normal Windows installers unsigned at the Windows publisher layer. Supplying only one of the two secrets is a configuration error. Self-signed certificates are not treated as trusted Authenticode identities.
+Download `SHA256SUMS-linux.txt` to the same directory as the AppImage or DEB. From that directory, run the following command.
 
-## Tauri updater signing
+```sh
+sha256sum --check --ignore-missing SHA256SUMS-linux.txt
+```
 
-Updater signatures protect the integrity and authenticity of application updates independently of Authenticode.
+Confirm that the installer you selected is listed as `OK`. The server CLI has its own checksum file beside its archive.
 
-The release workflow requires:
+## How application updates are signed
 
-- `TAURI_SIGNING_PRIVATE_KEY`;
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+The Tauri updater verifies the downloaded artifact against the public key embedded in [the desktop configuration](src-tauri/tauri.conf.json). If an old client cannot authenticate the current feed, follow the [manual upgrade guide](docs/UPGRADING.md). Never disable signature verification to install an update.
 
-The corresponding public key is embedded in `src-tauri/tauri.conf.json`. Release CI validates that the private key matches the embedded public key before building updater artifacts.
+Windows Authenticode identifies the publisher to Windows and is independent of Tauri update verification. A Windows installer may lack an Authenticode signature even when its updater artifact is signed. Installer validation with WiX ICE checks the MSI database and does not establish publisher identity.
 
-Updater private keys and passwords must never be committed to the repository or printed in CI logs.
+## Release requirements
 
-## Release rule
+The protected publisher verifies the source and packages, signs the updater artifacts and checks the published assets before activating the feed. A missing updater key or invalid signature blocks publication. Keep signing credentials on the protected publisher and out of source, ordinary build workers and logs.
 
-A missing updater signing key is a release blocker. A missing Windows Authenticode certificate is not. Stable releases must publish Tauri-signed updater artifacts; Windows Authenticode is applied only when a trusted certificate is configured.
+When Windows Authenticode is enabled, use a trusted code-signing certificate with a private key, timestamp the signature and verify both the EXE and MSI before publishing. The updater signature remains mandatory.
