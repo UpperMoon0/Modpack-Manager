@@ -17,6 +17,7 @@ pub struct FreshInstallPlan {
     pub version: String,
     pub destination: String,
     pub artifact_count: usize,
+    pub free_bytes: Option<u64>,
     pub minecraft_version: String,
     pub forge_version: String,
 }
@@ -123,6 +124,7 @@ pub fn plan_client_install(
         version: manifest.version.clone(),
         destination: destination.to_string_lossy().into_owned(),
         artifact_count: artifacts.len(),
+        free_bytes: destination.parent().and_then(|dir| fs2::available_space(dir).ok()),
         minecraft_version: launcher.minecraft_version.clone(),
         forge_version: launcher.forge_version.clone(),
     })

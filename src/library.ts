@@ -1,3 +1,4 @@
+import type { Game } from "./games";
 import type { PatchState } from "./types";
 import { ROOT_KEY } from "./channel";
 
@@ -5,6 +6,7 @@ export const PACKS_KEY = "modpack-manager.packs";
 export const ACTIVITY_KEY = "modpack-manager.activity";
 export interface SavedPack { root: string; version: string | null; appliedAt: string | null }
 export interface ActivityEntry {
+  game?: Game;
   id: string; root: string; title: string; status: "success" | "error";
   at: string; detail: string; backupPath?: string | null;
 }

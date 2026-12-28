@@ -37,8 +37,8 @@ export const tfgApi = {
   plan(root: string) {
     return invoke<TfgPlanResponse>("plan_tfg_patch", { root });
   },
-  apply(root: string, expectedPatchVersion: string) {
-    return invoke<ApplyResult>("apply_tfg_patch", { root, expectedPatchVersion });
+  apply(root: string, expectedPatchVersion: string, reviewed: PatchPlan) {
+    return invoke<ApplyResult>("apply_tfg_patch", { root, expectedPatchVersion, reviewed });
   },
   state(root: string) {
     return patchApi.state(root);

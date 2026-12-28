@@ -1,8 +1,18 @@
 # Modpack Manager
 
+## Managing packs in 2.0
+
+Use **Discover** or **Add pack** to choose a game. Minecraft supports a new TFG installation or linking an existing instance. For Stardew Valley, select the installed game folder and review the proposed SMAPI and mod changes. You can browse manually if detection misses your folder.
+
+**My packs** groups installations by game. Search or filter the library, then open **Details** to see mods, pending changes and local history. **Play** uses SMAPI for Stardew Valley or Prism Launcher for Minecraft instances in its default instances folder. Use the original launcher for other Minecraft instances.
+
+In **Downloads**, review proposed updates before starting the queue. Updates run one at a time. Stopping the queue lets the current operation finish. **Activity** keeps a searchable record of operations.
+
+Close the game before restoring a backup. Manual snapshots cover Minecraft `mods` and `config` or Stardew Valley `Mods`. Restoring replaces those folders and creates a safety snapshot first. Keep separate backups of saves and game files. Automatic backups of changed files are available for manual recovery.
+
 ## Stardew Valley
 
-Select **My packs → Add pack → Stardew Valley**. Choose the installed desktop game folder. Manager downloads the verified stable pack automatically, including Content Patcher, OhoDavi portraits, the Penny override and Simple Logistics. It checks the installed game version and compares SMAPI with the official installer, which is cached in memory for the session. It installs missing components and repairs damaged files. Internet access is required.
+Select **My packs → Add pack → Stardew Valley → Install new pack**. Choose the installed desktop game folder. Manager downloads the verified stable pack automatically, including Content Patcher, OhoDavi portraits, the Penny override and Simple Logistics. It checks the installed game version and compares SMAPI with the official installer, which is cached in memory for the session. It installs missing components and repairs damaged files. Internet access is required.
 
 Configured builds receive the HTTPS service address through `MODPACK_MANAGER_STARDEW_BROKER` at compile time. The service issues short-lived archive tickets. No GitHub or vault credentials are required on the player’s computer.
 
@@ -10,7 +20,9 @@ Close the game before applying changes. Existing mod settings are preserved exce
 
 Linux setup supports the native Steam launcher. For an unrecognized custom launcher, install SMAPI using its official installer before adding the pack.
 
-Minecraft and Stardew installations have separate library entries and release checks.
+Choose **Stardew Valley → Use existing installation** to review and link your game folder without changing any game files. If files are missing or outdated, choose **Review changes** from My packs when you’re ready to install them.
+
+Minecraft and Stardew Valley installations have separate library entries, release checks and pack histories.
 
 ## Shared TFG release contract (1.0.19)
 
@@ -51,14 +63,12 @@ use the same transfer bar and Activity history as the Details page. Buttons are
 disabled during checks and other operations. **Check for updates** returns once
 the installation is current; **Details** remains available throughout.
 
-## Navigation (1.0.9)
+## Navigation
 
-**My packs** shows saved TFG installations with their installed version and update
-status. Existing users' selected folder is carried into the library automatically.
-Use **Add pack > Use existing installation** to connect another game folder.
-Folders are validated before being added. Each card's menu contains **Open folder**
-and **Change folder**; its **Details** page has Overview, searchable Mods, and
-Update history tabs. Update details and mod filenames stay collapsed until needed.
+**My packs** groups installations by game and shows each pack’s update status. Existing users' selected folder is carried into the library automatically.
+Under **Add pack**, choose **Minecraft** or **Stardew Valley**, then **Install new pack** or **Use existing installation**.
+Both games validate folders before adding them. Select **Details** for Overview, searchable Mods, and Update history.
+For Minecraft, use **Change folder** in the card menu. For Stardew Valley, choose a different folder when reviewing the pack.
 
 **Activity** retains the most recent 200 completed actions and failures, including
 recovery backup locations. History starts when using this version; a pack's existing
@@ -70,12 +80,12 @@ the selected installation, even if other checks finish later.
 produce a compact notification; an application restart is blocked during pack
 installation/update. A bottom progress bar stays visible when navigating during
 an operation. Fresh installation can continue in the background; its launcher
-handoff remains available in Activity. Manager does not launch Minecraft itself.
+handoff remains available in Activity. Play opens supported instances through Prism Launcher.
 
 
 ## Fresh client installation (1.0.8)
 
-From **My packs**, choose **Add pack > Install new**. Choose an existing parent
+From **My packs**, choose **Add pack → Minecraft → Install new pack**. Choose an existing parent
 folder, review the version and location, then **Install pack**. The app resolves
 the latest approved fork release and downloads its complete client base plus all
 pinned upstream and custom mods. No preinstalled TFG pack, CurseForge app or
@@ -127,7 +137,7 @@ core repair without repeating the base migration.
 
 GitHub transport and temporary server failures use bounded download retries.
 
-A Tauri + React + Rust updater for maintaining the NsTut TFG Forge 1.20.1 client/server patch set.
+A Tauri, React and Rust app for managing Minecraft and Stardew Valley modpacks.
 
 ## TFG managed profile
 
