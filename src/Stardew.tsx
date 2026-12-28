@@ -177,7 +177,7 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
     <p>Start the game with SMAPI</p><code>{done.launcher}</code>
     {done.launcher.endsWith(".exe") && <><p>For Steam, use this launch option</p><code>"{done.launcher}" %command%</code></>}
     {done.backup && <><p>Backup folder</p><code>{done.backup}</code></>}
-    <div className="dialogActions"><button className="primary" onClick={close}>View my packs</button></div>
+    <div className="dialogActions"><button className="primary" onClick={close}>View library</button></div>
   </>;
   return <>
     <p>{games.stardew.pack} · NsTut edition</p>
@@ -193,7 +193,7 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
     {review && !linking && review.writeBytes !== undefined && <p>{bytes(review.writeBytes)} of file changes{review.freeBytes != null && " · " + bytes(review.freeBytes) + " available"}. Allow extra space for backups.</p>}
     {review && <><p>Stable release · {review.version}</p><ul className="farmReview">{review.components.map(c => <li key={c.name}><span>{c.name}</span>
       <span>{c.installed ?? "Missing"}{c.target !== "Keep" && c.installed !== c.target ? " → " + c.target : ""}{c.changes && c.installed === c.target ? " · Repair" : ""}</span></li>)}</ul>
-      <p>{linking && review.changes ? "Some files need attention. Review changes from My packs when you’re ready." : review.changes ? `${review.changes} files will change. Replaced files are backed up outside Mods.` : "All managed files match this release."}</p>
+      <p>{linking && review.changes ? "Some files need attention. Review changes from your library when you’re ready." : review.changes ? `${review.changes} files will change. Replaced files are backed up outside Mods.` : "All managed files match this release."}</p>
       <p className="muted">The Penny patch handles portraits and sprites. OhoDavi’s Penny option stays disabled.</p></>}
     {pending && <p role="status">{pending}</p>}
     <div className="dialogActions"><button className="textButton" disabled={!!pending} onClick={() => { if (review) { setReview(undefined); setError(""); } else back(); }}>{initial && !review ? "Cancel" : "Back"}</button>

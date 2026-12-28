@@ -31,9 +31,9 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe("Manager navigation", () => {
- it.each(["Add pack","Add your first pack"])("starts %s with two games and scopes each action and Back button", (entry) => {
+ it("starts Add pack with two games and scopes each action and Back button", () => {
   render(<App />);
-  fireEvent.click(screen.getByRole("button",{name:entry}));
+  fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
   const dialog=within(screen.getByRole("dialog"));
   expect(dialog.getByRole("heading",{name:"Choose a game"})).toBeTruthy();
   expect(dialog.queryByText("Install new pack")).toBeNull();
@@ -68,7 +68,7 @@ describe("Manager navigation", () => {
   expect(screen.queryByRole("button",{name:"Update pack"})).toBeNull();
   expect(screen.queryByRole("button",{name:"Repair pack"})).toBeNull();
   expect((screen.getByRole("button",{name:"Check for updates"}) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getAllByRole("button",{name:"My packs"})[0]);
+  fireEvent.click(screen.getAllByRole("button",{name:"Library"})[0]);
   const cards=screen.getAllByRole("article");
   expect(within(cards[0]).getByText("Verifying installation…")).toBeTruthy();
   expect(within(cards[0]).queryByRole("button",{name:"Update pack"})).toBeNull();
@@ -132,7 +132,7 @@ describe("Manager navigation", () => {
   expect((within(cards[0]).getByRole("button",{name:"Update pack"}) as HTMLButtonElement).disabled).toBe(true);
   await act(async()=>mocks.progress?.({payload:{phase:"downloading",message:"Downloading mods",current:1,total:3}}));
   expect(screen.getByText("Downloading mods")).toBeTruthy();
-  expect(screen.getByRole("heading",{name:"My packs"})).toBeTruthy();
+  expect(screen.getByRole("heading",{name:"Library"})).toBeTruthy();
   mocks.plan.mockImplementation(async root=>plan(root,version,root===two?0:1));
   mocks.state.mockResolvedValue(state(version));
   await act(async()=>pending.resolve({state:state(version),backupPath:"/backup/two",changedPaths:3}));
@@ -180,7 +180,7 @@ describe("Manager navigation", () => {
   expect(mocks.apply).toHaveBeenCalledWith("/packs/one/.minecraft","0.13.12-nstut.2",expect.objectContaining({items:expect.any(Array)}));
   await act(async()=>mocks.progress?.({payload:{phase:"downloading",message:"Downloading mods",current:3,total:10}}));
   fireEvent.click(screen.getByRole("button",{name:"Settings"}));expect(screen.getByText("Downloading mods")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button",{name:"Activity"}));expect(screen.getAllByText("Downloading mods").length).toBe(2);
+  fireEvent.click(screen.getByRole("button",{name:"Activity"}));expect(screen.getAllByText("Downloading mods").length).toBe(1);
   mocks.plan.mockImplementation(async root=>plan(root,"0.13.12-nstut.2"));
   await act(async()=>pending.resolve({state:state("0.13.12-nstut.2"),backupPath:"/backup/one",changedPaths:3}));
   await screen.findByText("Updated to 0.13.12-nstut.2");
@@ -220,19 +220,19 @@ describe("Manager navigation", () => {
   await waitFor(() => expect(localStorage.getItem(ROOT_KEY)).toBe(replacement));
   await act(async () => old.resolve(plan(previous)));
   expect(JSON.parse(localStorage.getItem(PACKS_KEY)!).map((pack: { root: string }) => pack.root)).toEqual([replacement]);
-  fireEvent.click(screen.getAllByRole("button", { name: "My packs" })[0]);
-  expect(screen.getAllByRole("article")).toHaveLength(1);
+  fireEvent.click(screen.getAllByRole("button", { name: "Library" })[0]);
+  expect(within(screen.getByRole("region",{name:"Minecraft"})).getAllByRole("article")).toHaveLength(1);
  });
  it("validates a new install in a wizard and passes the reviewed version to installation",async()=>{
   mocks.installPlan.mockResolvedValue({version:"0.13.12-nstut.1",destination:"/new/TerraFirmaGreg-NsTut-2",artifactCount:304,minecraftVersion:"1.20.1",forgeVersion:"47.4.13"});mocks.install.mockResolvedValue({version:"0.13.12-nstut.1",minecraftRoot:"/new/TerraFirmaGreg-NsTut-2/.minecraft",instancePath:"/new/TerraFirmaGreg-NsTut-2",archivePath:"/new/TerraFirmaGreg-NsTut-2/TFG.zip"});
-  render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add your first pack"}));fireEvent.click(screen.getByRole("button",{name:/Minecraft/}));fireEvent.click(screen.getByRole("button",{name:/Install new/}));
+  render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add pack"}));fireEvent.click(screen.getByRole("button",{name:/Minecraft/}));fireEvent.click(screen.getByRole("button",{name:/Install new/}));
   fireEvent.change(screen.getByRole("textbox",{name:"Parent folder"}),{target:{value:"/new"}});fireEvent.click(screen.getByRole("button",{name:"Continue"}));await screen.findByText("Ready to install");
   expect(mocks.installPlan).toHaveBeenCalledWith("/new");expect(screen.getByText("/new/TerraFirmaGreg-NsTut-2")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"Install pack"}));await screen.findByText("Your pack is ready");expect(mocks.install).toHaveBeenCalledWith("/new/TerraFirmaGreg-NsTut-2","0.13.12-nstut.1");expect(screen.getByText("/new/TerraFirmaGreg-NsTut-2/TFG.zip")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"View pack"}));expect(localStorage.getItem(ROOT_KEY)).toBe("/new/TerraFirmaGreg-NsTut-2/.minecraft");
  });
  it("does not register an invalid existing folder",async()=>{
-  mocks.plan.mockRejectedValue(new Error("Not a compatible pack"));render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add your first pack"}));fireEvent.click(screen.getByRole("button",{name:/Minecraft/}));fireEvent.click(screen.getByRole("button",{name:/Use existing installation/}));
+  mocks.plan.mockRejectedValue(new Error("Not a compatible pack"));render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add pack"}));fireEvent.click(screen.getByRole("button",{name:/Minecraft/}));fireEvent.click(screen.getByRole("button",{name:/Use existing installation/}));
   fireEvent.change(screen.getByRole("textbox",{name:"Game folder"}),{target:{value:"/wrong"}});fireEvent.click(screen.getByRole("button",{name:"Add installation"}));await screen.findByText("Not a compatible pack");expect(JSON.parse(localStorage.getItem(PACKS_KEY)!)).toEqual([]);expect(localStorage.getItem(ROOT_KEY)).toBeNull();
  });
 });
@@ -269,7 +269,7 @@ describe("Stardew packs", () => {
   fireEvent.click(screen.getByRole("button",{name:"Install pack"}));
   await screen.findByText("Installation complete.");
   expect(mocks.invoke).toHaveBeenNthCalledWith(3,"stardew_pack",{root,expected:"checked-files"});
-  fireEvent.click(screen.getByRole("button",{name:"View my packs"}));
+  fireEvent.click(screen.getByRole("button",{name:"View library"}));
   app.unmount();
   render(<App />);
   expect(within(screen.getByRole("region",{name:"Minecraft"})).getByText("TerraFirmaGreg")).toBeTruthy();
@@ -329,7 +329,7 @@ describe("Stardew packs", () => {
    expect(screen.getByText(sample.backup)).toBeTruthy();
    expect(screen.getByText(sample.launcher)).toBeTruthy();
    expect(JSON.parse(localStorage.getItem(ACTIVITY_KEY)!)[0].status).toBe("success");
-   fireEvent.click(screen.getByRole("button",{name:"View my packs"}));
+   fireEvent.click(screen.getByRole("button",{name:"View library"}));
    expect((screen.getByRole("button",{name:"Add pack"}) as HTMLButtonElement).disabled).toBe(false);
   } finally { spy.mockRestore(); }
  });
@@ -387,7 +387,7 @@ describe("Multi-game library",()=>{
   localStorage.setItem("modpack-manager.stardew",JSON.stringify([farm]));
   mocks.invoke.mockImplementation(async cmd=>cmd==="latest_stardew"?"new":null);
  });
- it("filters the library, opens a game from Discover and remembers density",async()=>{
+ it("filters installed packs without duplicating catalog entries and remembers density",async()=>{
   render(<App/>);
   expect(screen.queryByText(/^games$/i)).toBeNull();
   fireEvent.click(screen.getByRole("radio",{name:"Stardew Valley"}));
@@ -395,16 +395,36 @@ describe("Multi-game library",()=>{
   fireEvent.change(screen.getByRole("searchbox",{name:"Search packs"}),{target:{value:"unknown"}});
   fireEvent.click(screen.getByText("Show all packs"));
   expect(screen.getAllByRole("article")).toHaveLength(2);
-  fireEvent.click(screen.getByText("Discover"));
-  fireEvent.click(screen.getAllByRole("button",{name:"Add to library"})[1]);
-  expect(screen.getByRole("dialog",{name:"Stardew Valley"})).toBeTruthy();
-  fireEvent.click(screen.getByText("Back"));
-  expect(screen.getByRole("dialog",{name:"Choose a game"})).toBeTruthy();
-  fireEvent.click(screen.getByLabelText("Close Add pack"));
+  expect(screen.queryByText("Discover")).toBeNull();
+  expect(screen.queryByText("Downloads")).toBeNull();
+  expect(screen.queryByText("Add to library")).toBeNull();
   fireEvent.click(screen.getByText("Settings"));
   fireEvent.click(screen.getByText("Compact"));
   cleanup();render(<App/>);
   expect(document.querySelector(".appShell.compact")).toBeTruthy();
+ });
+ it("offers only missing packs and starts the chosen game directly",()=>{
+  localStorage.removeItem("modpack-manager.stardew");
+  render(<App/>);
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  expect(screen.getAllByText("Add to library")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button",{name:"Add Portraits & Logistics"}));
+  expect(screen.getByRole("dialog",{name:"Stardew Valley"})).toBeTruthy();
+  fireEvent.click(screen.getByText("Back"));
+  expect(screen.getByRole("dialog",{name:"Choose a game"})).toBeTruthy();
+ });
+ it.each(["Minecraft","Stardew Valley"])("keeps folder controls on Overview only for %s",game=>{
+  render(<App/>);
+  fireEvent.click(within(screen.getByRole("region",{name:game})).getByText("Details →"));
+  expect(screen.getAllByRole("tab").map(el=>el.textContent)).toEqual(["Overview","Mods","Update history","Backups"]);
+  expect(screen.getAllByText("Installation location")).toHaveLength(1);
+  expect(screen.getAllByText("Change folder")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("tab",{name:"Update history"}));
+  expect(screen.queryByText("Installation location")).toBeNull();
+  fireEvent.keyDown(screen.getByRole("tab",{selected:true}),{key:"ArrowLeft"});
+  expect(document.activeElement).toBe(screen.getByRole("tab",{name:"Mods",selected:true}));
+  fireEvent.keyDown(document.activeElement!,{key:"Home"});
+  expect(screen.getByRole("tab",{name:"Overview",selected:true})).toBeTruthy();
  });
  it("keeps Stardew details open when a background Minecraft install finishes",async()=>{
   const pending=deferred<{version:string;minecraftRoot:string;instancePath:string;archivePath:string}>();
@@ -435,9 +455,19 @@ describe("Multi-game library",()=>{
   render(<App/>);
   await screen.findByText("2 packs have updates");
   fireEvent.click(screen.getByText("Review all updates"));
-  const apply=await screen.findByText("Apply updates");
+  await screen.findByText("Apply updates");
+  expect(screen.getByRole("heading",{name:"Library"})).toBeTruthy();
+  expect(screen.getAllByRole("region",{name:"Pack transfers"})).toHaveLength(1);
+  expect(screen.queryByText("Review all updates")).toBeNull();
   expect(mocks.apply).not.toHaveBeenCalled();
-  fireEvent.click(apply);
+  fireEvent.click(screen.getByRole("button",{name:"Activity"}));
+  fireEvent.click(screen.getByText("View queue"));
+  expect(screen.getByRole("heading",{name:"Review updates"})).toBeTruthy();
+  fireEvent.click(screen.getByText("Apply updates"));
+  expect(screen.getByText("Up next")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button",{name:"Settings"}));
+  fireEvent.click(screen.getByText(/View transfer/));
+  expect(screen.getByText("Up next")).toBeTruthy();
   expect(mocks.apply).toHaveBeenCalledWith(root,"2",plan(root,"2",1).plan);
   expect(mocks.invoke.mock.calls.filter(([cmd])=>cmd==="stardew_pack")).toHaveLength(1);
   upgraded=true;

@@ -17,13 +17,20 @@ export function bytes(n:number) {
 export function Cover({game,tag}:{game:Game;tag:string}) {
  return <div className="packCover"><Landscape game={game}/><span className="coverTag"><Icon name={games[game].icon}/>{tag}</span></div>;
 }
-export function Discover({busy,choose}:{busy:boolean;choose:(game:Game)=>void}) {
- return <><div className="pageHeading"><div><h1>Discover</h1><p>Explore the stable NsTut editions.</p></div></div>
-  <div className="packGrid discover">{gameIds.map(id=><article className="packCard" key={id}>
-   <Cover game={id} tag={games[id].name}/>
-   <div className="packBody"><h2>{games[id].pack}</h2><p>{descriptions[id]}</p>
-    <button className="primary" disabled={busy} onClick={()=>choose(id)}>Add to library <span aria-hidden="true">→</span></button>
-   </div></article>)}</div></>;
+export function AvailablePack({game,busy,choose}:{game:Game;busy:boolean;choose:(game:Game)=>void}) {
+ const {name,pack}=games[game];
+ return <section aria-label={name}>
+  <h2 className="gameHeading">{name}</h2>
+  <div className="packGrid"><article className="packCard availablePack">
+   <Cover game={game} tag={game==="minecraft"?"Forge · 1.20.1":"SMAPI"}/>
+   <div className="packBody">
+    <h2>{pack}</h2><p>{descriptions[game]}</p>
+    <div className="packActions"><span>Available to install</span>
+     <button className="secondary" aria-label={"Add "+pack} disabled={busy} onClick={()=>choose(game)}><Icon name="plus"/>Add to library</button>
+    </div>
+   </div>
+  </article></div>
+ </section>;
 }
 export function Filters({game,onGame,search,onSearch}:{game:Game|"all";onGame:(g:Game|"all")=>void;search:string;onSearch:(s:string)=>void}){
  return <div className="filters"><div className="segments" role="radiogroup" aria-label="Game">
@@ -40,7 +47,7 @@ export function Progress({progress,started}:{progress:PatchProgress|null;started
  const seconds=Math.max(1,(now-started)/1000);
  const rate=progress && progress.phase==="downloading" && seconds>2 ? progress.current/seconds : 0;
  return <><progress max={progress?.total||1} value={progress?.total?progress.current:undefined}/>
- <p>{progress?.message || "Preparing files…"}{progress && progress.total>0 ? " · "+progress.current+" / "+progress.total : ""}
+ <p><span>{progress?.message || "Preparing files…"}</span>{progress && progress.total>0 ? " · "+progress.current+" / "+progress.total : ""}
  {progress && rate>0 && progress.total>progress.current ? " · "+rate.toFixed(2)+" files/s · about "+Math.ceil((progress.total-progress.current)/rate)+"s left":""}</p></>;
 }
 export function Locations({existing,choose,disabled}:{existing:boolean;disabled:boolean;choose:(root:string)=>void}){

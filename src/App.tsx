@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { Backups, Cover, Discover, Filters, Locations, Progress, bytes, descriptions, type Job } from "./LibraryPanels";
+import { Backups, Cover, AvailablePack, Filters, Locations, Progress, bytes, descriptions, type Job } from "./LibraryPanels";
 import { Landscape } from "./Landscape";
 import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
@@ -16,8 +16,8 @@ import { Icon } from "./Icon";
 import { ACTIVITY_KEY, PACKS_KEY, readActivity, readLibrary, rememberPack, rootKey, type ActivityEntry } from "./library";
 import type { FreshInstallPlan, FreshInstallResult, PatchProgress, PatchState, PatchPlan, TfgPlanResponse } from "./types";
 
-type Page = "discover" | "downloads" | "packs" | "activity" | "settings" | "details";
-type Tab = "changes" | "backups" | "settings" | "overview" | "mods" | "history";
+type Page = "packs" | "activity" | "settings" | "details";
+type Tab = "backups" | "overview" | "mods" | "history";
 type WizardStep = "actions" | "stardew" | "linkFarm" | "choose" | "existing" | "location" | "review" | "installing" | "finish";
 interface PackView { data?: TfgPlanResponse; state?: PatchState | null; checkedAt?: string; error?: string; verifying?: boolean }
 const POLL_INTERVAL = 30 * 60 * 1000;
@@ -63,6 +63,7 @@ export default function App() {
  const [confirmLaunch,setConfirmLaunch]=useState(false);
  useEffect(()=>{ if(!toast)return; const t=setTimeout(()=>setToast(""),4200); return ()=>clearTimeout(t); },[toast]);
  const [page, setPage] = useState<Page>("packs");
+ useEffect(()=>{document.documentElement.scrollTop=0;},[page]);
  const [tab, setTab] = useState<Tab>("overview");
  const [views, setViews] = useState<Record<string, PackView>>({});
  const [loading, setLoading] = useState<string[]>([]);
@@ -325,9 +326,8 @@ export default function App() {
   return entry.game === "stardew" || (!entry.game && entry.title === "Stardew Valley") ? "stardew" : "minecraft";
  }
  const detailGame = detailFarm ? games.stardew : games.minecraft;
- const title = page === "discover" ? "Discover" : page === "downloads" ? "Downloads" : page === "packs" ? "My packs" : page === "activity" ? "Activity" : page === "settings" ? "Settings" : `${detailGame.name} · ${detailGame.pack}`;
+ const title = page === "packs" ? "Library" : page === "activity" ? "Activity" : page === "settings" ? "Settings" : `${detailGame.name} · ${detailGame.pack}`;
  const filteredMods = tfg?.mods.filter((mod) => `${mod.name} ${mod.version} ${mod.source}`.toLowerCase().includes(query.toLowerCase())) ?? [];
- const packHistory = activity.filter((entry) => activityGame(entry) === "minecraft" && rootKey(entry.root) === rootKey(selectedRoot));
  function historyList(entries: ActivityEntry[]) {
   return entries.length ? <div className="activityList">{entries.map((entry) => <article className="activityEntry" key={entry.id}>
    <span className={`eventMark ${entry.status}`}>{entry.status === "success" ? <Icon name="check" /> : "!"}</span>
@@ -346,6 +346,15 @@ export default function App() {
   [games[id].name,games[id].pack,root,id==="minecraft"?"TFG":"SMAPI Penny Simple Logistics"].join(" ").toLowerCase().includes(search.trim().toLowerCase());
  const visiblePacks=packs.filter(p=>matches("minecraft",p.root));
  const visibleFarms=farms.filter(f=>matches("stardew",f.root));
+ const offerMinecraft=!packs.length && matches("minecraft","");
+ const offerStardew=!farms.length && matches("stardew","");
+ const minecraftCount=visiblePacks.length+Number(offerMinecraft);
+ const stardewCount=visibleFarms.length+Number(offerStardew);
+ const showLibrary=()=>{setPage("packs");document.documentElement.scrollTop=0;};
+ const transferVisible=page==="packs" && !wizardOpen && Boolean(operation);
+ useEffect(()=>{
+  if(transferVisible) document.documentElement.scrollTop=0;
+ },[transferVisible]);
  const updates:Job[]=[];
  for(const pack of visiblePacks){
   const data=views[rootKey(pack.root)]?.data;
@@ -361,7 +370,7 @@ export default function App() {
  function manageFarm(farm:Farm){startWizard("stardew");setSelectedFarm(farm);}
  async function reviewUpdates(){
   if(busy || !updates.length)return;
-  setPage("downloads");setBatch("checking");setReviewError("");setJobs([]);setError("");
+  showLibrary();setBatch("checking");setReviewError("");setJobs([]);setError("");
   const plans:Job[]=[];
   try {
    for(const job of updates){
@@ -426,35 +435,43 @@ export default function App() {
  }
  useEffect(()=>{setConfirmLaunch(false);},[detailRoot,page,tab]);
  const wizardStage=step==="choose"?1:step==="actions"?2:step==="finish"?5:step==="review"||step==="installing"?4:step==="linkFarm"||step==="stardew"?farmStage:3;
- const packTabs = <div className="tabs" role="tablist" aria-label="Pack details">{(["overview", "mods", "changes", "history", "backups", "settings"] as const).map((next) => <button role="tab" id={`tab-${next}`} aria-controls={`panel-${next}`} aria-selected={tab === next} className={tab === next ? "active" : ""} key={next} onClick={() => setTab(next)}>{next === "overview" ? "Overview" : next === "mods" ? "Mods" : next==="changes"?"Changelog":next==="settings"?"Pack settings":next==="backups"?"Backups":"Update history"}</button>)}</div>;
+ const tabs = { overview:"Overview", mods:"Mods", history:"Update history", backups:"Backups" } as const;
+ const tabIds = Object.keys(tabs) as Tab[];
+ const packTabs = <div className="tabs" role="tablist" aria-label="Pack details" onKeyDown={event=>{
+  const index=tabIds.indexOf(tab);
+  const target=event.key==="ArrowRight"?index+1:event.key==="ArrowLeft"?index-1:
+   event.key==="Home"?0:event.key==="End"?tabIds.length-1:null;
+  if(target===null)return;
+  event.preventDefault();
+  const next=tabIds[(target+tabIds.length)%tabIds.length];
+  setTab(next);
+  document.getElementById("tab-"+next)?.focus();
+ }}>
+  {tabIds.map(next => <button role="tab" tabIndex={tab===next?0:-1} id={`tab-${next}`} aria-controls={`panel-${next}`}
+   aria-selected={tab === next} className={tab === next ? "active" : ""} key={next} onClick={() => setTab(next)}>{tabs[next]}</button>)}
+ </div>;
  const sharedTabs=<>
-  {tab==="changes" && <section className="panel"><h2>Changelog</h2>
-   {detailFarm ? <>
-    <p>Installed pack · {detailFarm.version ?? "Check required"}<br/>Latest release · {stableFarm || "Unavailable"}</p>
-    <button className="secondary" disabled={busy} onClick={()=>manageFarm(detailFarm)}>Check component changes</button>
-   </> : tfg ? <>
-    <h3>Latest release · {tfg.patchVersion}</h3>
-    {!tfg.plan.items.length && <p>No pending file changes.</p>}
-    {tfg.plan.items.map((item,i)=><div key={i}><code>{item.path}</code><p>{item.detail}</p></div>)}
-   </> : <p>Check for updates to load changes.</p>}
-   <h3>Applied changes</h3>{historyList(detailHistory.filter(e=>e.status==="success" && !e.title.includes("Checked")))}
-  </section>}
+  {tab==="history" && <div className="panel"><h2>Update history</h2>
+   {!detailFarm && view?.state && <p className="muted">Last installed: {view.state.manifestVersion} · {dateLabel(view.state.appliedAt)}</p>}
+   {historyList(detailHistory)}
+  </div>}
   {tab==="backups" && <Backups key={detailId+detailRoot} game={detailId} root={detailRoot} entries={detailHistory} busy={busy} open={openFolder} change={snapshot}/>}
-  {tab==="settings" && <div className="panel detailStack"><h2>Pack settings</h2>
-   <p>{detailGame.name} · Stable channel</p><code>{detailRoot}</code>
+ </>;
+ const installation=<div className="panel installation">
+   <h2>Installation location</h2><code>{detailRoot}</code>
+   {detailFarm?.version && <><h3>Start with SMAPI</h3><code>{detailFarm.launcher}</code></>}
    <div className="actions">
     <button className="secondary" onClick={()=>void openFolder(detailRoot)}>Open folder</button>
     <button className="secondary" disabled={busy} onClick={()=>detailFarm?manageFarm(detailFarm):startWizard("existing",detailRoot)}>Change folder</button>
     <button className="textButton" disabled={busy} onClick={()=>{
-     if(!window.confirm("Remove this installation from My packs? Your files will stay on disk."))return;
+     if(!window.confirm("Remove this installation from your library? Your files will stay on disk."))return;
      try{
       if(detailFarm)updateFarms(farms.filter(f=>f!==detailFarm));
       else{invalidateCheck(detailRoot);localStorage.removeItem(ROOT_KEY);setSelectedRoot("");setPacks(prev=>prev.filter(p=>rootKey(p.root)!==rootKey(detailRoot)));}
       setPage("packs");clearSearch();setToast("Removed from library");
      }catch(e){setError(errorMessage(e));}
     }}>Remove from library</button>
-   </div></div>}
- </>;
+   </div></div>;
  const banner=<div className="detailBanner"><Landscape game={detailId}/><div>
   <small>{detailGame.name} · NsTut edition</small><p>{descriptions[detailId]}</p>
   <button className="primary" disabled={busy} onClick={()=>setConfirmLaunch(true)}><Icon name="play"/>Play</button>
@@ -467,10 +484,10 @@ export default function App() {
   <aside className="sidebar">
    <div className="brand"><span className="brandMark"><Icon name="packs" /></span><span>Modpack<br />Manager</span></div>
    <nav aria-label="Main navigation">
-    {([ ["packs", "My packs", "packs"], ["discover","Discover","compass"], ["downloads","Downloads","download"], ["activity", "Activity", "activity"], ["settings", "Settings", "settings"] ] as const).map(([destination, label, icon]) =>
+    {([ ["packs", "Library", "packs"], ["activity", "Activity", "activity"], ["settings", "Settings", "settings"] ] as const).map(([destination, label, icon]) =>
      <button key={destination} className={(page === destination || (destination === "packs" && page === "details")) ? "navItem active" : "navItem"}
-      aria-current={(page === destination || (destination === "packs" && page === "details")) ? "page" : undefined} onClick={() => {setPage(destination); if(destination==="packs")clearSearch();}}>
-      <Icon name={icon} />{label}{destination==="downloads" && (busy || jobs.length>0) && <span className="notificationDot"/>}{destination === "settings" && appUpdate && <span className="notificationDot" aria-label="App update available" />}
+      aria-current={(page === destination || (destination === "packs" && page === "details")) ? "page" : undefined} onClick={() => setPage(destination)}>
+      <Icon name={icon} />{label}{destination==="packs" && (operation || batch!=="idle") && <span className="notificationDot"/>}{destination === "settings" && appUpdate && <span className="notificationDot" aria-label="App update available" />}
      </button>)}
    </nav>
    <div className="sidebarFooter"><span className="sidebarAvatar">M</span><div><strong>Modpack Manager</strong><small>Version {appVersion}</small></div></div>
@@ -480,35 +497,34 @@ export default function App() {
    <main className="workspace">
     {libraryWarning && <div className="notice error" role="alert">Changes on disk succeeded but the library could not be saved. Check the affected folders after reopening Manager.</div>}
     {error && <div className="notice error" role="alert"><span>{error}</span><button className="iconButton" aria-label="Dismiss message" onClick={() => setError("")}><Icon name="close" /></button></div>}
-    {page==="discover" && <Discover choose={chooseGame} busy={busy}/>}
-    {page==="downloads" && <><div className="pageHeading"><div><h1>Downloads</h1><p>Manager processes one installation at a time.</p></div></div>
-     {operation && <div className="panel activeOperation"><h2>{operation.title}</h2><code>{operation.root}</code>
+    {page!=="packs" && (reviewError || batch==="checking") && <div className="notice" role="status">
+     {reviewError || "Checking files before updating…"}<button className="secondary" onClick={showLibrary}>View library</button>
+    </div>}
+    {batch==="review" && page!=="packs" && <div className="notice">Updates are ready for review.<button className="secondary" onClick={showLibrary}>View queue</button></div>}
+    {page === "packs" && <>
+     <div className="pageHeading"><div><h1>Library</h1><p>Install, manage and update your packs.</p></div><button className="primary" disabled={busy} onClick={() => filter==="all"?startWizard():chooseGame(filter)}><Icon name="plus" />Add pack</button></div>
+     {(operation || batch!=="idle" || reviewError) && <section className="libraryQueue" aria-label="Pack transfers">
+     {operation && <div className="panel activeOperation" role="status"><h2>{operation.title}</h2><code>{operation.root}</code>
       <Progress progress={progress} started={operation.started}/></div>}
-     {appInstalling && <div className="panel"><p>{appUpdateStatus}</p></div>}
-     {reviewError && <p className="notice error" role="alert">{reviewError}<button className="secondary" disabled={busy} onClick={()=>{setReviewError("");setPage("packs");}}>Back to library</button></p>}
+     {reviewError && <p className="notice error" role="alert">{reviewError}<button className="secondary" disabled={busy} onClick={()=>{setReviewError("");}}>Dismiss</button></p>}
      {batch==="checking" && <div className="panel" role="status">Checking files before updating…<progress/></div>}
-     {jobs.length>0 && <div className="panel"><h2>{batch==="review"?"Review updates":"Update queue"}</h2>
-      {jobs.map(job=><div className="dataLine" key={job.game+job.root}><div><strong>{games[job.game].pack} · {job.version}</strong><code>{job.root}</code><details><summary>{job.count} changes</summary>{job.notes?.map((note,i)=><p key={i}>{note}</p>)}</details></div>
+     {(batch==="review" || jobs.length>1) && <div className="panel">
+      {batch==="review" ? <h2>Review updates</h2> : <h2>Up next</h2>}
+      {jobs.slice(batch==="running"?1:0).map(job=><div className="dataLine" key={job.game+job.root}><div><strong>{games[job.game].pack} · {job.version}</strong><code>{job.root}</code><details><summary>{job.count} changes</summary>{job.notes?.map((note,i)=><p key={i}>{note}</p>)}</details></div>
        {batch==="review" && <button className="textButton" onClick={()=>{setJobs(j=>j.filter(x=>x!==job));if(jobs.length===1)setBatch("idle");}}>Remove</button>}</div>)}
-      {batch==="review"?<><p>Close both games before applying changes. Replaced files are backed up.</p>
+      {batch==="review"?<><p>Close the affected games before applying changes. Replaced files are backed up.</p>
        <div className="actions"><button className="secondary" onClick={()=>{setBatch("idle");setJobs([]);}}>Cancel</button>
        <button className="primary" onClick={()=>void runQueue()}>Apply updates</button></div></>:
        <button className="secondary" disabled={stopAfter} onClick={()=>{stop.current=true;setStopAfter(true);}}>{stopAfter?"Stopping after current pack…":"Stop after current pack"}</button>}
      </div>}
-     {!busy && <div className="emptyState compactEmpty"><Icon name="download"/><h2>Nothing downloading</h2>
-      <p>Check My packs for available updates or explore the catalog.</p><button className="secondary" onClick={()=>setPage("discover")}>Browse packs</button></div>}
-    </>}
-    {batch==="review" && page!=="downloads" && <div className="notice">Updates are ready for review.<button className="secondary" onClick={()=>setPage("downloads")}>View queue</button></div>}
-    {page === "packs" && <>
-     <div className="pageHeading"><div><h1>My packs</h1><p>Manage your installations and updates.</p></div><button className="primary" disabled={busy} onClick={() => filter==="all"?startWizard():chooseGame(filter)}><Icon name="plus" />Add pack</button></div>
+     </section>}
      <Filters game={filter} onGame={setFilter} search={search} onSearch={setSearch}/>
-     {updates.length>0 && <div className="updateStrip"><Icon name="download"/><strong>{updates.length} {updates.length===1?"pack has an update":"packs have updates"}</strong>
+     {!busy && updates.length>0 && <div className="updateStrip"><Icon name="download"/><strong>{updates.length} {updates.length===1?"pack has an update":"packs have updates"}</strong>
       <button className="secondary" disabled={busy} onClick={()=>void reviewUpdates()}>Review all updates</button></div>}
-     {(!visiblePacks.length && !visibleFarms.length && (!!packs.length || !!farms.length)) && <div className="emptyState compactEmpty">
+     {(!minecraftCount && !stardewCount) && <div className="emptyState compactEmpty">
       <h2>No matching packs</h2><button className="textButton" onClick={clearSearch}>Show all packs</button></div>}
-     <div className={"libraryGroups"+(visiblePacks.length===1 && visibleFarms.length===1?" paired":"")}>
-     {!packs.length && !farms.length ? <div className="emptyState welcome"><div className="welcomeArt"><Landscape game="minecraft"/><Landscape game="stardew"/></div><h2>Your first pack starts here</h2><p>Choose a game to install a pack or link an existing folder.</p><button className="primary" disabled={busy} onClick={() => filter==="all"?startWizard():chooseGame(filter)}>Add your first pack</button></div>
-      : !!visiblePacks.length && <section aria-label="Minecraft"><h2 className="gameHeading">Minecraft <small>{visiblePacks.length}</small></h2><div className="packGrid">{visiblePacks.map((pack) => {
+     <div className={"libraryGroups"+(minecraftCount===1 && stardewCount===1?" paired":"")}>
+     {offerMinecraft ? <AvailablePack game="minecraft" busy={busy} choose={chooseGame}/> : !!visiblePacks.length && <section aria-label="Minecraft"><h2 className="gameHeading">Minecraft <small>{visiblePacks.length}</small></h2><div className="packGrid">{visiblePacks.map((pack) => {
        const next = views[rootKey(pack.root)]; const status = packStatus(pack.root); const current = status === "Up to date";
        const ready = next?.data && !next.error && next.data.plan.items.length > 0 ? next.data : null;
        const checking = loading.includes(rootKey(pack.root));
@@ -527,6 +543,7 @@ export default function App() {
         </div>
        </article>;
       })}</div></section>}
+     {offerStardew && <AvailablePack game="stardew" busy={busy} choose={chooseGame}/>}
      <StardewGroup farms={visibleFarms} stable={stableFarm} disabled={busy} openFolder={openFolder}
        details={farm => { setFarmRoot(farm.root); setTab("overview"); setQuery(""); setPage("details"); }}
        manage={manageFarm}
@@ -536,28 +553,30 @@ export default function App() {
      </div>
     </>}
     {page === "details" && detailFarm && <>
-     <button className="backButton" onClick={() => setPage("packs")}><Icon name="arrow" />My packs</button>
+     <button className="backButton" onClick={() => setPage("packs")}><Icon name="arrow" />Library</button>
      {banner}{launchPrompt}
-     <div className="pageHeading detailHeading"><div><h1>{games.stardew.pack} <span className="editionBadge">NsTut</span></h1><p>Stardew Valley · {detailFarm.version ?? "Linked folder"}</p></div>
+     <div className="pageHeading detailHeading"><div><h1>{games.stardew.pack} <span className="editionBadge">NsTut</span></h1><p>Stardew Valley · SMAPI</p></div>
       <button className="primary" disabled={busy} onClick={() => { startWizard("stardew"); setSelectedFarm(detailFarm); }}>{!detailFarm.version ? "Review changes" : stableFarm && stableFarm !== detailFarm.version ? "Review update" : "Check or repair"}</button></div>
      {packTabs}
      <section role="tabpanel" aria-labelledby={`tab-${tab}`} id={`panel-${tab}`}>
       {sharedTabs}
-      {tab === "overview" && <div className="panel">
-       <h2>Installation location</h2><code>{detailFarm.root}</code>
-       <div className="actions"><button className="secondary" onClick={() => void openFolder(detailFarm.root)}>Open folder</button></div>
-       {detailFarm.version ? <><h2>Start with SMAPI</h2><code>{detailFarm.launcher}</code></> : <p>Review the missing or outdated files before applying changes.</p>}
+      {tab === "overview" && <div className="detailStack">
+       <div className="panel updatePanel"><h2>Pack updates</h2>
+        <div className="versionPair"><div><small>Installed version</small><strong>{detailFarm.version ?? "Check required"}</strong></div><span>→</span>
+         <div><small>Latest version</small><strong>{stableFarm || "Unavailable"}</strong></div></div>
+        <p>{!detailFarm.version ? "Review missing or outdated files before applying changes." : !stableFarm ? "Check this pack to verify managed files." : stableFarm === detailFarm.version ? "Last verified version matches the latest release." : "Review the component changes before updating."}</p>
+       </div>
+       {installation}
       </div>}
       {tab === "mods" && <div className="panel"><div className="sectionHeading"><div><h2>Managed mods</h2><p>Versions recorded at the last check.</p></div>
        <input aria-label="Search mods" placeholder="Search mods…" value={query} onChange={event => setQuery(event.target.value)} /></div>
        <ul className="farmReview">{farmMods.map(mod => <li key={mod.name}><span>{mod.name}</span><span>{mod.version ?? (detailFarm.components ? "Missing" : "Check required")}</span></li>)}</ul>
        {!farmMods.length && <p>No mods match your search.</p>}
        {!detailFarm.components && <p>Check or repair this pack to record all component versions.</p>}</div>}
-      {tab === "history" && <div className="panel"><h2>Update history</h2>{historyList(activity.filter(entry => activityGame(entry) === "stardew" && rootKey(entry.root) === rootKey(detailFarm.root)))}</div>}
      </section>
     </>}
     {page === "details" && !detailFarm && selectedPack && <>
-     <button className="backButton" onClick={() => setPage("packs")}><Icon name="arrow" />My packs</button>
+     <button className="backButton" onClick={() => setPage("packs")}><Icon name="arrow" />Library</button>
      {banner}{launchPrompt}
      <div className="pageHeading detailHeading"><div><h1>TerraFirmaGreg <span className="editionBadge">NsTut</span></h1><p>{packLabel(selectedRoot)} · Forge 1.20.1</p></div><span className="statusPill">{packStatus(selectedRoot)}</span></div>
      {packTabs}
@@ -570,15 +589,14 @@ export default function App() {
         {tfg?.plan.warnings.map((warning) => <div className="notice warning" key={warning}>{warning}</div>)}
         {Boolean(tfg?.plan.items.length) && <details className="updateDetails"><summary>View update details</summary><div className="operations">{tfg?.plan.items.map((item, index) => <div key={index}><strong>{item.kind === "migratePack" ? "Upgrade base pack" : item.kind}</strong><code>{item.path}</code><p>{item.detail}</p></div>)}</div></details>}
        </div>
-       <div className="panel locationPanel"><div><h2>Installation location</h2><code>{selectedRoot}</code></div><div className="actions"><button className="secondary" onClick={() => void openFolder(selectedRoot)}><Icon name="folder" />Open folder</button><button className="textButton" disabled={busy} onClick={() => startWizard("existing", selectedRoot)}>Change folder</button></div></div>
+       {installation}
       </div>}
       {tab === "mods" && <div className="panel"><div className="sectionHeading"><div><h2>Managed mods</h2><p>The custom mods maintained by this fork.</p></div><label className="searchLabel"><span className="srOnly">Search mods</span><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search mods…" /></label></div>
        {!tfg ? <p>Check the pack for updates to load its mods.</p> : <><div className="modList">{filteredMods.map((mod) => <details className="modRow" key={mod.id}><summary><strong>{mod.name}</strong><span>{mod.version}</span><span className="modTarget">{mod.targets.includes("server") ? "Client + server" : "Client only"}</span></summary><div className="modDetails"><span>{mod.source}</span><code>{mod.fileName}</code></div></details>)}</div>{!filteredMods.length && <p>No mods match your search.</p>}</>}
       </div>}
-      {tab === "history" && <div className="panel"><h2>Update history</h2>{view?.state && <p className="muted">Last installed: {view.state.manifestVersion} · {dateLabel(view.state.appliedAt)}</p>}{historyList(packHistory)}</div>}
      </section>
     </>}
-    {page === "activity" && <><div className="pageHeading"><div><h1>Activity</h1><p>Updates, installations, and recovery details.</p></div><input type="search" aria-label="Search activity" placeholder="Search activity" value={activityQuery} onChange={e=>setActivityQuery(e.target.value)}/></div>{operation && <div className="panel activeOperation"><h2>{operation.title}</h2><p>{games[operation.game].name + " · " + packLabel(operation.root, operation.game)}</p><p>{progress?.message ?? "Preparing…"}</p><progress max={progress?.total || 1} value={progress?.total ? progress.current : undefined} /></div>}<div className="panel">{historyList(activity.filter(e=>[e.title,e.root,e.detail,e.root?games[activityGame(e)].name:"Manager"].join(" ").toLowerCase().includes(activityQuery.trim().toLowerCase())))}</div></>}
+    {page === "activity" && <><div className="pageHeading"><div><h1>Activity</h1><p>Updates, installations, and recovery details.</p></div><input type="search" aria-label="Search activity" placeholder="Search activity" value={activityQuery} onChange={e=>setActivityQuery(e.target.value)}/></div><div className="panel">{historyList(activity.filter(e=>[e.title,e.root,e.detail,e.root?games[activityGame(e)].name:"Manager"].join(" ").toLowerCase().includes(activityQuery.trim().toLowerCase())))}</div></>}
     {page === "settings" && <><div className="pageHeading"><div><h1>Settings</h1><p>Appearance and automatic updates.</p></div></div>
      <section className="panel preferences"><div><h2>Library density</h2><p>Adjust card size and spacing on this device.</p></div><div className="segments">{["Comfortable","Compact"].map((label,i)=><button key={label} className={compact===!!i?"chosen":""} aria-pressed={compact===!!i} onClick={()=>{setCompact(!!i);try{localStorage.setItem("manager.density",i?"compact":"comfortable");}catch{setError("Could not save this preference.");}}}>{label}</button>)}</div></section><section className="panel settingsPanel"><div className="sectionHeading"><div><h2>Modpack Manager</h2><p>Installed version {appVersion}</p></div><span className="statusPill">{!appChecked || appChecking ? "Checking…" : appCheckFailed ? "Check unavailable" : appUpdate ? "Update available" : "Up to date"}</span></div>
      <p>App updates are checked every six hours. Manager checks Minecraft and Stardew Valley releases every 30 minutes while Manager is open.</p>
@@ -590,7 +608,7 @@ export default function App() {
   </div>
   {toast && <div className="feedback" role="status">{toast}</div>}
   {appUpdate && showUpdateToast && <aside className="updateToast" role="status"><div><strong>App update available</strong><span>Modpack Manager {appUpdate.version}</span></div><button className="textButton" onClick={() => { setPage("settings"); setShowUpdateToast(false); }}>View</button><button className="iconButton" aria-label="Dismiss update notification" onClick={() => setShowUpdateToast(false)}><Icon name="close" /></button></aside>}
-  {(operation || appInstalling) && <div className="transferBar" role="status"><span className="transferIcon"><Icon name="download" /></span><div><strong>{operation?.title ?? "Updating Modpack Manager"}</strong><span>{appInstalling ? appUpdateStatus : progress?.message ?? "Preparing…"}</span></div>{operation && <progress max={progress?.total || 1} value={progress?.total ? progress.current : undefined} />}<button className="textButton" onClick={() => setPage(appInstalling ? "settings" : "downloads")}>View {appInstalling ? "update" : "downloads"} →</button></div>}
+  {((operation && page!=="packs") || (appInstalling && page!=="settings")) && <div className="transferBar" role="status"><span className="transferIcon"><Icon name="download" /></span><div><strong>{operation?.title ?? "Updating Modpack Manager"}</strong><span>{appInstalling ? appUpdateStatus : progress?.message ?? "Preparing…"}</span></div>{operation && <progress max={progress?.total || 1} value={progress?.total ? progress.current : undefined} />}<button className="textButton" onClick={appInstalling ? () => setPage("settings") : showLibrary}>View {appInstalling ? "update" : "transfer"} →</button></div>}
   <dialog ref={dialog} className="addDialog" aria-labelledby="wizard-title" onCancel={(event) => { if (validating) event.preventDefault(); else setWizardOpen(false); }}>
    <div className="dialogHeading"><div><small>{selectedFarm || replaceRoot ? "MANAGE PACK" : "ADD PACK"}{step !== "choose" && step !== "actions" && " · " + games[game].name}</small>
     <h2 id="wizard-title" tabIndex={-1}>{step === "choose" ? "Choose a game" : step === "actions" ? games[game].name :
