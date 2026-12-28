@@ -67,6 +67,7 @@ export interface FreshInstallPlan {
   version: string;
   destination: string;
   artifactCount: number;
+  freeBytes?: number | null;
   minecraftVersion: string;
   forgeVersion: string;
 }

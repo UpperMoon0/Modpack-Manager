@@ -1,3 +1,4 @@
+import { Cover, bytes } from "./LibraryPanels";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -16,7 +17,9 @@ export interface Farm {
   components?: ComponentVersion[];
 }
 type Location = Pick<Farm, "root">;
-interface Review {
+export interface Review {
+  writeBytes?: number;
+  freeBytes?: number | null;
   version: string;
   components: { name: string; installed: string | null; target: string; changes: number }[];
   changes: number;
@@ -77,7 +80,7 @@ export function StardewGroup({ farms, disabled, details, manage, remove, openFol
   return <section aria-label="Stardew Valley">
     <h2 className="gameHeading">Stardew Valley <small>{farms.length}</small></h2>
     <div className="packGrid">{farms.map(farm => <article key={rootKey(farm.root)} className="packCard">
-      <div className="packCover valleyCover"><div className="packMonogram">Stardew Valley<span>NsTut edition</span></div><span className="coverTag">{farm.version ? "SMAPI" : "Linked folder"}</span></div>
+      <Cover game="stardew" tag={farm.version ? "SMAPI" : "Linked folder"}/>
       <div className="packBody">
         <div className="packTitleRow"><div><h2>{games.stardew.pack}</h2><p>{farm.root}</p></div>
           <details className="packMenu"><summary aria-label="Stardew pack options" className="iconButton"><Icon name="more" /></summary>
@@ -87,7 +90,7 @@ export function StardewGroup({ farms, disabled, details, manage, remove, openFol
         </div>
         <p className="farmVersion">Simple Logistics {farm.logistics ?? "not installed"}</p>
         <small className="lastChecked">{farm.version ? "Last verified " + farm.version : "Linked folder · Changes needed"} · {stable === undefined ? "Checking…" : !stable ? "Check unavailable" : !farm.version ? "Latest " + stable : stable === farm.version ? "Matches latest release" : "Available " + stable}</small>
-        <div className="packActions"><button className="secondary" disabled={disabled} onClick={() => manage(farm)}>{!farm.version ? "Review changes" : stable && stable !== farm.version ? "Review update" : "Check or repair"}</button>
+        <div className="packActions"><button className={!farm.version || (stable && stable !== farm.version) ? "primary" : "secondary"} disabled={disabled} onClick={() => manage(farm)}>{!farm.version ? "Review changes" : stable && stable !== farm.version ? "Review update" : "Check or repair"}</button>
           <button className="textButton" onClick={() => details(farm)}>Details →</button></div>
       </div>
     </article>)}</div>
@@ -105,13 +108,15 @@ interface WizardProps {
   failed(root: string, message: string): void;
   back(): void;
   close(): void;
+  stage?(step:number):void;
 }
-export function StardewWizard({ initial, linking, busy, setValidating, begin, end, save, failed, back, close }: WizardProps) {
+export function StardewWizard({ initial, linking, busy, setValidating, begin, end, save, failed, back, close, stage }: WizardProps) {
   const [paths, setPaths] = useState<Location>(initial ?? {root:""});
   const [review, setReview] = useState<Review>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
   const [done, setDone] = useState<Review>();
+  useEffect(() => {stage?.(done ? 5 : review ? 4 : 3);},[review,done,stage]);
   useEffect(() => {
     let active = true;
     if (!initial) void invoke<string | null>("stardew_defaults").then((root) => {
@@ -185,6 +190,7 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
     {initial && rootKey(initial.root) !== rootKey(paths.root) &&
       <p>Confirming will replace the previous folder in your library. Its files will stay in place.</p>}
     {error && <div role="alert" className="notice error">{error}</div>}
+    {review && !linking && review.writeBytes !== undefined && <p>{bytes(review.writeBytes)} of file changes{review.freeBytes != null && " · " + bytes(review.freeBytes) + " available"}. Allow extra space for backups.</p>}
     {review && <><p>Stable release · {review.version}</p><ul className="farmReview">{review.components.map(c => <li key={c.name}><span>{c.name}</span>
       <span>{c.installed ?? "Missing"}{c.target !== "Keep" && c.installed !== c.target ? " → " + c.target : ""}{c.changes && c.installed === c.target ? " · Repair" : ""}</span></li>)}</ul>
       <p>{linking && review.changes ? "Some files need attention. Review changes from My packs when you’re ready." : review.changes ? `${review.changes} files will change. Replaced files are backed up outside Mods.` : "All managed files match this release."}</p>

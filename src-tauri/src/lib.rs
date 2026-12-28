@@ -1,3 +1,4 @@
+mod library;
 use patch_core::{
     apply_manifest, load_manifest, load_patch_channel, plan_manifest, read_state, resolve_tfg_patch,
     ApplyResult, PatchPlan, PatchProgress, PatchState, ProgressCallback, ResolvedPatchChannel,
@@ -48,6 +49,7 @@ async fn install_tfg(
     destination: String,
     expected_patch_version: String,
 ) -> Result<FreshInstallResult, String> {
+    let _guard = CommitGuard::acquire()?;
     let resolved = resolve_tfg_patch().await.map_err(format_error)?;
     if resolved.manifest.version != expected_patch_version {
         return Err("TFG changed while this install was open. Check the install again.".into());
@@ -83,6 +85,7 @@ async fn apply_patch(
     manifest_source: String,
     root: String,
 ) -> Result<ApplyResult, String> {
+    let _guard = CommitGuard::acquire()?;
     let manifest = load_manifest(&manifest_source)
         .await
         .map_err(format_error)?;
@@ -119,6 +122,7 @@ async fn apply_tfg_patch(
     root: String,
     expected_patch_version: String,
 ) -> Result<ApplyResult, String> {
+    let _guard = CommitGuard::acquire()?;
     let resolved = resolve_tfg_patch().await.map_err(format_error)?;
 
     if resolved.manifest.version != expected_patch_version {
@@ -236,6 +240,10 @@ pub fn run() {
             apply_patch,
             plan_tfg_patch,
             apply_tfg_patch,
+            library::minecraft_locations,
+            library::launch_game,
+            library::list_snapshots,
+            library::change_snapshot,
             stardew_defaults,
             stardew_pack,
             latest_stardew,

@@ -24,7 +24,7 @@ function plan(root = "/packs/one/.minecraft", version = "0.13.12-nstut.1", chang
 function state(version = "0.13.12-nstut.1") {return {manifestId:"tfg",manifestVersion:version,target:"client",manifestSource:"tfg://",appliedAt:"2026-10-14T13:00:00Z"};}
 function deferred<T>() {let resolve!: (value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};}
 beforeEach(() => {
- vi.clearAllMocks(); mocks.invoke.mockReset(); mocks.open.mockReset(); mocks.check.mockReset(); localStorage.clear(); mocks.progress=null;
+ vi.clearAllMocks(); mocks.invoke.mockReset().mockResolvedValue(null); mocks.open.mockReset(); mocks.check.mockReset(); localStorage.clear(); mocks.progress=null;
  mocks.plan.mockImplementation(async root => plan(root)); mocks.state.mockResolvedValue(state()); mocks.check.mockResolvedValue(null);
  Object.defineProperty(HTMLDialogElement.prototype,"showModal",{configurable:true,value:function(){this.setAttribute("open","");}});
  Object.defineProperty(HTMLDialogElement.prototype,"close",{configurable:true,value:function(){this.removeAttribute("open");}});
@@ -47,7 +47,7 @@ describe("Manager navigation", () => {
   expect(screen.getByRole("dialog").textContent).not.toMatch(/Minecraft|TFG|Prism|Forge/);
   expect(dialog.getByText("Install new pack")).toBeTruthy();
   expect(dialog.getByText("Use existing installation")).toBeTruthy();
-  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(mocks.invoke.mock.calls.map(([cmd])=>cmd)).toEqual(["minecraft_locations"]);
   expect(mocks.installPlan).not.toHaveBeenCalled();
  });
  it.each(["current", "repair", "new release"] as const)("discards the completed update plan while verifying, then shows %s", async (outcome) => {
@@ -376,5 +376,71 @@ describe("Stardew packs", () => {
   expect(restart.disabled).toBe(false);
   app.unmount();
   expect(update.close).toHaveBeenCalledTimes(1);
+ });
+});
+
+describe("Multi-game library",()=>{
+ const root="/instances/TFG/.minecraft";
+ const farm={root:"/games/Valley",launcher:"/games/Valley/StardewValley",version:"old",logistics:"1"};
+ beforeEach(()=>{
+  localStorage.setItem(PACKS_KEY,JSON.stringify([{root}]));
+  localStorage.setItem("modpack-manager.stardew",JSON.stringify([farm]));
+  mocks.invoke.mockImplementation(async cmd=>cmd==="latest_stardew"?"new":null);
+ });
+ it("filters the library, opens a game from Discover and remembers density",async()=>{
+  render(<App/>);
+  fireEvent.click(screen.getByRole("radio",{name:"Stardew Valley"}));
+  expect(screen.queryByRole("region",{name:"Minecraft"})).toBeNull();
+  fireEvent.change(screen.getByRole("searchbox",{name:"Search packs"}),{target:{value:"unknown"}});
+  fireEvent.click(screen.getByText("Show all packs"));
+  expect(screen.getAllByRole("article")).toHaveLength(2);
+  fireEvent.click(screen.getByText("Discover"));
+  fireEvent.click(screen.getAllByRole("button",{name:"Add to library"})[1]);
+  expect(screen.getByRole("dialog",{name:"Stardew Valley"})).toBeTruthy();
+  fireEvent.click(screen.getByText("Back"));
+  expect(screen.getByRole("dialog",{name:"Choose a game"})).toBeTruthy();
+  fireEvent.click(screen.getByLabelText("Close Add pack"));
+  fireEvent.click(screen.getByText("Settings"));
+  fireEvent.click(screen.getByText("Compact"));
+  cleanup();render(<App/>);
+  expect(document.querySelector(".appShell.compact")).toBeTruthy();
+ });
+ it("queues both games, waits for approval and serializes writes with reviewed fingerprints",async()=>{
+  const hold=deferred<{state:ReturnType<typeof state>,changedPaths:number}>();
+  let upgraded=false;
+  mocks.plan.mockImplementation(async path=>plan(path,"2",upgraded?0:1));
+  mocks.apply.mockReturnValue(hold.promise);
+  mocks.invoke.mockImplementation(async cmd=>cmd==="latest_stardew"?"new":{
+   ...farm,version:"new",changes:1,fingerprint:"proof",components:[{name:"Simple Logistics",installed:"1",target:"2"}]});
+  render(<App/>);
+  await screen.findByText("2 packs have updates");
+  fireEvent.click(screen.getByText("Review all updates"));
+  const apply=await screen.findByText("Apply updates");
+  expect(mocks.apply).not.toHaveBeenCalled();
+  fireEvent.click(apply);
+  expect(mocks.apply).toHaveBeenCalledWith(root,"2");
+  expect(mocks.invoke.mock.calls.filter(([cmd])=>cmd==="stardew_pack")).toHaveLength(1);
+  upgraded=true;
+  await act(async()=>hold.resolve({state:state("2"),changedPaths:1}));
+  await screen.findByText("2 of 2 updates completed");
+  expect(mocks.invoke).toHaveBeenCalledWith("stardew_pack",{root:farm.root,expected:"proof"});
+  expect(JSON.parse(localStorage.getItem("modpack-manager.stardew")!)[0].version).toBe("new");
+ });
+ it("requires confirmation for launch and restoring a snapshot",async()=>{
+  mocks.invoke.mockImplementation(async cmd=>cmd==="list_snapshots"?[{id:"123",created:"2026-01-01",bytes:1048576}]:cmd==="latest_stardew"?"old":null);
+  render(<App/>);
+  fireEvent.click(within(screen.getByRole("region",{name:"Stardew Valley"})).getByText("Details →"));
+  fireEvent.click(screen.getByText("Play"));
+  expect(mocks.invoke).not.toHaveBeenCalledWith("launch_game",expect.anything());
+  fireEvent.click(screen.getByText("Launch game"));
+  await screen.findByText("Launcher started");
+  expect(mocks.invoke).toHaveBeenCalledWith("launch_game",{root:farm.root,game:"stardew"});
+  fireEvent.click(screen.getByRole("tab",{name:"Backups"}));
+  fireEvent.click(await screen.findByText("Restore"));
+  expect(mocks.invoke).not.toHaveBeenCalledWith("change_snapshot",expect.anything());
+  fireEvent.click(screen.getByText("Confirm restore"));
+  await screen.findByText(/Snapshot restored/);
+  expect(mocks.invoke).toHaveBeenCalledWith("change_snapshot",{root:farm.root,game:"stardew",restore:"123"});
+  expect(JSON.parse(localStorage.getItem("modpack-manager.stardew")!)[0].version).toBeNull();
  });
 });

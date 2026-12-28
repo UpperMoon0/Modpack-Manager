@@ -18,3 +18,4 @@ pub use tfg::{resolve_tfg_patch, TfgResolvedMod, TfgResolvedPatch};
 pub use install::{install_client, plan_client_install, plan_client_install_in_parent, FreshInstallPlan, FreshInstallResult};
 
 pub mod stardew;
+pub mod snapshots;

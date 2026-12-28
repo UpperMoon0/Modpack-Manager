@@ -44,6 +44,8 @@ pub struct StardewPlan {
     pub version: String,
     pub components: Vec<Component>,
     pub changes: usize,
+    pub write_bytes: u64,
+    pub free_bytes: Option<u64>,
     pub fingerprint: String,
     pub backup: Option<PathBuf>,
     pub launcher: PathBuf,
@@ -74,7 +76,7 @@ fn read_entry<R: Read + Seek>(
     Ok(data)
 }
 
-fn checked(root: &Path, rel: &Path) -> Result<PathBuf> {
+pub(crate) fn checked(root: &Path, rel: &Path) -> Result<PathBuf> {
     let mut path = root.to_owned();
     for part in std::iter::once(None).chain(rel.components().map(Some)) {
         if let Some(part) = part {
@@ -441,6 +443,8 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
             version: pack.version.clone(),
             components,
             changes: changes.len(),
+            write_bytes: changes.values().map(|v| v.bytes.len() as u64).sum(),
+            free_bytes: fs2::available_space(root).ok(),
             fingerprint: hex::encode(fingerprint.finalize()),
             backup: None,
             launcher: root.join(if cfg!(windows) {
@@ -451,6 +455,14 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         },
         changes,
     ))
+}
+
+pub fn launcher_path(root: &Path) -> Result<PathBuf> {
+    validate(root)?;
+    ensure!(platform::loader_version(root)?.is_some(), "Install SMAPI before playing");
+    let path = checked(root, Path::new(if cfg!(windows) { LOADER } else { "StardewValley" }))?;
+    ensure!(path.is_file(), "SMAPI launcher missing. Check or repair this installation.");
+    Ok(path)
 }
 
 pub fn plan(root: &Path, pack: &Pack) -> Result<StardewPlan> {

@@ -1,5 +1,15 @@
 # Modpack Manager
 
+## Managing packs in 2.0
+
+Use **Discover** or **Add pack** to choose a game. Minecraft supports a new TFG installation or linking an existing instance. For Stardew Valley, select the installed game folder and review the proposed SMAPI and mod changes. You can browse manually if detection misses your folder.
+
+**My packs** groups installations by game. Search or filter the library, then open **Details** to see mods, pending changes and local history. **Play** uses SMAPI for Stardew Valley or Prism Launcher for Minecraft instances in its default instances folder. Use the original launcher for other Minecraft instances.
+
+In **Downloads**, review proposed updates before starting the queue. Updates run one at a time. Stopping the queue lets the current operation finish. **Activity** keeps a searchable record of operations.
+
+Close the game before restoring a backup. Manual snapshots cover Minecraft `mods` and `config` or Stardew Valley `Mods`. Restoring replaces those folders and creates a safety snapshot first. Keep separate backups of saves and game files. Automatic backups of changed files are available for manual recovery.
+
 ## Stardew Valley
 
 Select **My packs → Add pack → Stardew Valley → Install new pack**. Choose the installed desktop game folder. Manager downloads the verified stable pack automatically, including Content Patcher, OhoDavi portraits, the Penny override and Simple Logistics. It checks the installed game version and compares SMAPI with the official installer, which is cached in memory for the session. It installs missing components and repairs damaged files. Internet access is required.
@@ -70,7 +80,7 @@ the selected installation, even if other checks finish later.
 produce a compact notification; an application restart is blocked during pack
 installation/update. A bottom progress bar stays visible when navigating during
 an operation. Fresh installation can continue in the background; its launcher
-handoff remains available in Activity. Manager does not launch Minecraft itself.
+handoff remains available in Activity. Play opens supported instances through Prism Launcher.
 
 
 ## Fresh client installation (1.0.8)
