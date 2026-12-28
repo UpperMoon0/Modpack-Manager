@@ -37,7 +37,7 @@ An existing TFG folder normally contains `mods`, `config` and `kubejs`. Select t
 
 ### Stardew Valley · Portraits & Logistics
 
-Choose the folder containing `Stardew Valley.dll`. Manager checks the game and SMAPI, then compares Content Patcher, OhoDavi portraits, the Penny override and Simple Logistics with the stable pack. You can review missing or outdated components after linking an existing game.
+Choose the folder containing `Stardew Valley.dll`. Manager checks the game and SMAPI, then compares your installed mods with the current stable pack. New mods appear in the review automatically. Manager leaves unrelated mods in place. You can review missing or outdated components after linking an existing game.
 
 Manager enables OhoDavi and disables its built-in Penny option so the separate portrait override can load. Use **Play** to start SMAPI. Windows users can copy the Steam launch option shown after setup. Manager leaves Steam settings unchanged. On Linux, setup supports the native Steam launcher. For an unrecognized custom launcher, install SMAPI with its official installer first.
 

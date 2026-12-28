@@ -370,7 +370,7 @@ describe("Stardew packs", () => {
   fireEvent.click(restart);
   expect(update.downloadAndInstall).not.toHaveBeenCalled();
   await act(async()=>pending.resolve({...sample,components:[]}));
-  await screen.findByText(/does not declare Simple Logistics/);
+  await screen.findByText(/contains no components/);
   expect(close.disabled).toBe(false);
   fireEvent.click(close);
   expect(restart.disabled).toBe(false);

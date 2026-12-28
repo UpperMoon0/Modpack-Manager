@@ -136,10 +136,10 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
   function link() {
     if (!review || busy || pending) return;
     const logistics=review.components.find(c => c.name==="Simple Logistics");
-    if (!logistics) { setError("The release does not declare Simple Logistics."); return; }
+    if (!review.components.length) { setError("The release contains no components."); return; }
     try {
       save({root:paths.root, launcher:review.launcher, version:review.changes ? null : review.version,
-        logistics:logistics.installed, components:review.components.map(c => ({name:c.name,version:c.installed}))},
+        logistics:logistics?.installed ?? null, components:review.components.map(c => ({name:c.name,version:c.installed}))},
         "Linked existing installation. No game files changed.",null);
       close();
     } catch { setError("Could not save this folder. Check free space and try again."); }
@@ -154,10 +154,10 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
       const data = await invoke<Review>("stardew_pack", {root, expected:review?.fingerprint ?? null});
       if (!review) { setReview(data); return; }
       const logistics=data.components.find(c => c.name==="Simple Logistics");
-      if (!logistics) throw new Error("The release does not declare Simple Logistics.");
+      if (!data.components.length) throw new Error("The release contains no components.");
       setDone(data);
       try {
-        save({root,version:data.version,launcher:data.launcher,logistics:logistics.target,
+        save({root,version:data.version,launcher:data.launcher,logistics:logistics?.target ?? null,
           components:data.components.map(c => ({name:c.name, version:c.target === "Keep" ? c.installed : c.target}))},
           data.changes ? `Installed or repaired ${data.changes} files.` : "Verified all managed files.",data.backup);
       } catch {
@@ -182,7 +182,7 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
   return <>
     <p>{games.stardew.pack} · NsTut edition</p>
     {linking ? <p className="muted">Choose your Stardew Valley game folder. Manager checks the installed mods against the latest pack. Adding the folder leaves your files unchanged.</p> :
-    <p className="muted">Close Stardew Valley first. Choose the game folder. Manager installs SMAPI if needed, plus Content Patcher, OhoDavi portraits, the Penny patch and Simple Logistics.</p>}
+    <p className="muted">Close Stardew Valley first. Choose the game folder. Manager installs SMAPI if needed, then checks each mod listed in the stable pack.</p>}
     <div className="farmPicker">
       <div><strong>Game folder</strong><code>{paths.root || "Stardew Valley"}</code></div>
       <button className="secondary" disabled={!!pending} onClick={() => void choose("root")}>Choose folder</button>

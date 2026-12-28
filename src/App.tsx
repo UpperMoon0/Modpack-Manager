@@ -343,7 +343,7 @@ export default function App() {
  const detailRoot=detailFarm?.root ?? selectedRoot;
  const detailHistory=activity.filter(e=>activityGame(e)===detailId && rootKey(e.root)===rootKey(detailRoot));
  const matches=(id:Game,root:string)=>(filter==="all" || filter===id) &&
-  [games[id].name,games[id].pack,root,id==="minecraft"?"TFG":"SMAPI Penny Simple Logistics"].join(" ").toLowerCase().includes(search.trim().toLowerCase());
+  [games[id].name,games[id].pack,root,id==="minecraft"?"TFG":["SMAPI Penny Simple Logistics",...(farms.find(f=>f.root===root)?.components??[]).map(c=>c.name)].join(" ")].join(" ").toLowerCase().includes(search.trim().toLowerCase());
  const visiblePacks=packs.filter(p=>matches("minecraft",p.root));
  const visibleFarms=farms.filter(f=>matches("stardew",f.root));
  const offerMinecraft=!packs.length && matches("minecraft","");
@@ -404,8 +404,8 @@ export default function App() {
      try{
       const data=await invoke<Review>("stardew_pack",{root,expected:job.fingerprint});
       const logistics=data.components.find(c=>c.name==="Simple Logistics");
-      if(!logistics)throw new Error("Missing Simple Logistics metadata.");
-      const updated={root,version:data.version,launcher:data.launcher,logistics:logistics.target,
+      if(!data.components.length)throw new Error("Missing pack metadata.");
+      const updated={root,version:data.version,launcher:data.launcher,logistics:logistics?.target ?? null,
        components:data.components.map(c=>({name:c.name,version:c.target==="Keep"?c.installed:c.target}))};
       currentFarms=currentFarms.map(f=>rootKey(f.root)===rootKey(root)?updated:f);
       log(root,"Updated Portraits & Logistics","success",data.changes+" files changed.",data.backup,game);

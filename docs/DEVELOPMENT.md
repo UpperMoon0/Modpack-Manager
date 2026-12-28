@@ -65,3 +65,13 @@ Configured builds receive `MODPACK_MANAGER_STARDEW_BROKER` at compile time. Keep
 Jenkins validates the frontend, Rust tests, Clippy, TFG promotion checks and desktop packages. Verify the Jenkins result against the reviewed source tree. Windows MSI packages require protected ICE validation. Release publication also requires signed updater artifacts and a matching public feed. See [signing and verification](../CODE_SIGNING.md).
 
 Keep installation and troubleshooting guides focused on the current app. Put release-specific changes in the changelog or GitHub release notes. Link to the live feed for the current version.
+
+### Stardew pack catalogs
+
+Manager accepts the original ordered catalog and extensible catalogs with
+`schemaVersion` 2. Keep SMAPI first. Other components can appear in any order.
+For a new bundled mod declare `id`, `version`, `folder`, `name` and `source` set to
+`local`. Include its files under `Mods/<folder>/` in the broker archive and its
+checksum index. The ID and version must match the manifest. Use a unique folder
+and display name. The loader and Simple Logistics retain their dedicated source
+checks. Omitting a mod stops managing it and leaves its installed files in place.
