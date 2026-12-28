@@ -17,6 +17,7 @@ pub struct Snapshot {
     created: String,
     bytes: u64,
     digest: String,
+    base: String,
 }
 fn scope(game: &str) -> Result<&'static [&'static str]> {
     match game {
@@ -36,12 +37,6 @@ fn directory(root: &Path, game: &str) -> Result<PathBuf> {
             checked(root, Path::new("Stardew Valley.dll"))?.is_file(),
             "Stardew Valley is missing"
         );
-    } else {
-        ensure!(
-            checked(root, Path::new("config"))?.is_dir()
-                && checked(root, Path::new("mods"))?.is_dir(),
-            "Expected Minecraft mods and config folders"
-        );
     }
     checked(root, &Path::new(".modpack-manager/snapshots").join(game))
 }
@@ -54,8 +49,9 @@ pub fn list(root: &Path, game: &str) -> Result<Vec<Snapshot>> {
     if dir.try_exists()? {
         for entry in fs::read_dir(&dir)? {
             let id = entry?.file_name().to_string_lossy().into_owned();
-            if valid(&id) {
-                items.push(metadata(&dir, &id)?);
+            // A damaged entry must not hide the other recovery points.
+            if let Ok(item) = metadata(&dir, &id) {
+                items.push(item);
             }
         }
     }
@@ -70,16 +66,74 @@ fn metadata(dir: &Path, id: &str) -> Result<Snapshot> {
         "Invalid snapshot metadata"
     );
     let item: Snapshot = serde_json::from_slice(&fs::read(path)?)?;
-    ensure!(item.id == id, "Snapshot identity mismatch");
+    let created = chrono::DateTime::parse_from_rfc3339(&item.created)?;
+    ensure!(
+        item.id == id
+            && created
+                .with_timezone(&Utc)
+                .format("%Y%m%d%H%M%S%9f")
+                .to_string()
+                == id,
+        "Snapshot identity mismatch"
+    );
+    ensure!(
+        item.digest.len() == 64 && item.digest.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Invalid snapshot digest"
+    );
     Ok(item)
 }
-// Hash file names, directory boundaries and file contents in deterministic order.
-fn tree(src: &Path, game: &str, dst: Option<&Path>) -> Result<(String, u64)> {
+// A TFG base migration also changes files outside mods/config. Restoring only
+// those two folders across migrations would leave the new base marker in place
+// and suppress migration of the old files. Never rewrite the release state.
+fn base_identity(root: &Path, game: &str) -> Result<String> {
+    if game != "minecraft" {
+        return Ok(game.into());
+    }
+    const PREFIX: &str = ".nstut-tfg-base-";
+    for entry in fs::read_dir(checked(root, Path::new(".modpack-manager"))?)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        ensure!(
+            !(name.starts_with(PREFIX) && name.ends_with(".pending")),
+            "Finish the interrupted TFG migration before using snapshots"
+        );
+    }
+    let mut markers = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let name = entry?.file_name();
+        if name.to_string_lossy().starts_with(PREFIX) {
+            markers.push(name);
+        }
+    }
+    markers.sort();
     let mut hash = Sha256::new();
+    for name in markers {
+        let path = checked(root, Path::new(&name))?;
+        ensure!(path.is_file(), "Invalid TFG base marker");
+        let mut file = fs::File::open(path)?;
+        let mut content = Sha256::new();
+        io::copy(&mut file, &mut content)?;
+        hash.update(Sha256::digest(name.as_encoded_bytes()));
+        hash.update(content.finalize());
+    }
+    Ok(hex::encode(hash.finalize()))
+}
+// Hash file names, directory boundaries and file contents in deterministic order.
+fn tree(src: &Path, game: &str, base: &str, dst: Option<&Path>) -> Result<(String, u64)> {
+    let mut hash = Sha256::new();
+    hash.update(base.as_bytes());
     let mut size = 0;
     for name in scope(game)? {
         let start = checked(src, Path::new(name))?;
-        ensure!(start.is_dir(), "Missing {name} folder");
+        // A safety snapshot must be able to represent a deleted folder. Its
+        // absence is distinct from an empty directory or a damaged backup.
+        if !start.try_exists()? {
+            hash.update((name.len() as u64).to_le_bytes());
+            hash.update(name.as_bytes());
+            hash.update([2]);
+            continue;
+        }
+        ensure!(start.is_dir(), "Expected a folder at {name}");
         for e in WalkDir::new(start).sort_by_file_name().follow_links(false) {
             let e = e?;
             let rel = e.path().strip_prefix(src)?;
@@ -113,6 +167,16 @@ fn tree(src: &Path, game: &str, dst: Option<&Path>) -> Result<(String, u64)> {
 }
 pub fn change(root: &Path, game: &str, restore: Option<&str>) -> Result<String> {
     let dir = directory(root, game)?;
+    if restore.is_none() {
+        for name in scope(game)? {
+            ensure!(
+                checked(root, Path::new(name))?.is_dir(),
+                "Missing {name} folder"
+            );
+        }
+    } else {
+        ensure!(dir.is_dir(), "Missing snapshot folder");
+    }
     fs::create_dir_all(&dir)?;
     let lock = if game == "minecraft" {
         "patch.lock"
@@ -126,18 +190,18 @@ pub fn change(root: &Path, game: &str, restore: Option<&str>) -> Result<String> 
         .open(checked(root, &Path::new(".modpack-manager").join(lock))?)?;
     FileExt::try_lock_exclusive(&lock).context("Another install is running")?;
     let stage = tempfile::tempdir_in(&dir)?;
-    let source = if let Some(id) = restore {
+    let base = base_identity(root, game)?;
+    if let Some(id) = restore {
         let item = metadata(&dir, id)?;
+        ensure!(item.base == base, "Snapshot belongs to a different game or TFG base. Restore it only on its original base.");
         let from = dir.join(id);
+        let expected = (item.digest, item.bytes);
         ensure!(
-            tree(&from, game, Some(stage.path()))?.0 == item.digest
-                && tree(stage.path(), game, None)?.0 == item.digest,
+            tree(&from, game, &base, Some(stage.path()))? == expected
+                && tree(stage.path(), game, &base, None)? == expected,
             "Snapshot failed verification"
         );
-        Some(from)
-    } else {
-        None
-    };
+    }
     let now = Utc::now();
     let id = now.format("%Y%m%d%H%M%S%9f").to_string();
     ensure!(
@@ -145,9 +209,9 @@ pub fn change(root: &Path, game: &str, restore: Option<&str>) -> Result<String> 
         "Retry the snapshot"
     );
     let tmp = tempfile::tempdir_in(&dir)?;
-    let (digest, bytes) = tree(root, game, Some(tmp.path()))?;
+    let (digest, bytes) = tree(root, game, &base, Some(tmp.path()))?;
     ensure!(
-        tree(tmp.path(), game, None)?.0 == digest,
+        tree(tmp.path(), game, &base, None)?.0 == digest && base_identity(root, game)? == base,
         "Backup verification failed"
     );
     let item = Snapshot {
@@ -155,38 +219,57 @@ pub fn change(root: &Path, game: &str, restore: Option<&str>) -> Result<String> 
         created: now.to_rfc3339(),
         digest,
         bytes,
+        base,
     };
     fs::write(tmp.path().join("snapshot.json"), serde_json::to_vec(&item)?)?;
     let saved = dir.join(&id);
     fs::rename(tmp.path(), &saved)?;
-    if source.is_some() {
+    if restore.is_some() {
         ensure!(
-            tree(root, game, None)?.0 == item.digest,
+            tree(root, game, &item.base, None)?.0 == item.digest
+                && base_identity(root, game)? == item.base,
             "Mods changed. Close the game and try again."
         );
         let old = tempfile::tempdir_in(&dir)?.keep();
-        let mut moved = Vec::new();
-        for &name in scope(game)? {
-            let live = root.join(name);
-            if let Err(err) = fs::rename(&live, old.join(name)).and_then(|_| {
-                moved.push(name);
-                fs::rename(stage.path().join(name), &live)
-            }) {
-                for n in moved.into_iter().rev() {
-                    if root.join(n).try_exists()? {
-                        fs::rename(root.join(n), stage.path().join(n))?;
-                    }
-                    fs::rename(old.join(n), root.join(n))?;
-                }
-                return Err(err).context("Restore failed. Original files recovered");
-            }
-        }
-        // Only remove the old copy after the safety snapshot is durable and verified.
-        if tree(&old, game, None).is_ok_and(|(sum, _)| sum == item.digest) {
+        replace_folders(root, game, stage.path(), &old)?;
+        // Preserve the old copy if it changed after creating the safety snapshot.
+        if tree(&old, game, &item.base, None).is_ok_and(|(sum, _)| sum == item.digest) {
             let _ = fs::remove_dir_all(old);
         }
     }
     Ok(saved.display().to_string())
+}
+
+fn replace_folders(root: &Path, game: &str, stage: &Path, old: &Path) -> Result<()> {
+    let mut moved = Vec::new();
+    let mut move_if_present = |from: PathBuf, to: PathBuf| -> Result<()> {
+        if from.try_exists()? {
+            ensure!(
+                from.is_dir() && !to.try_exists()?,
+                "Folders changed during restore"
+            );
+            fs::rename(&from, &to)?;
+            moved.push((from, to));
+        }
+        Ok(())
+    };
+    let result = scope(game)?.iter().try_for_each(|name| {
+        let live = checked(root, Path::new(name))?;
+        move_if_present(live.clone(), old.join(name))?;
+        move_if_present(stage.join(name), live)
+    });
+    if let Err(err) = result {
+        for (from, to) in moved.into_iter().rev() {
+            fs::rename(to, from).with_context(|| {
+                format!(
+                    "Restore failed ({err}); incomplete rollback. Original files in {}",
+                    old.display()
+                )
+            })?;
+        }
+        return Err(err).context("Restore failed. Original files recovered");
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -202,13 +285,95 @@ mod tests {
         fs::write(r.join("mods/a"), "original")?;
         change(r, "minecraft", None)?;
         let id = &list(r, "minecraft")?[0].id;
+        let state = r.join(".modpack-manager/state-client.json");
+        fs::write(&state, "current release metadata")?;
         fs::write(r.join("mods/a"), "new")?;
         fs::write(r.join("saves/world"), "safe")?;
         let safety = change(r, "minecraft", Some(id))?;
         assert_eq!(fs::read(r.join("mods/a"))?, b"original");
         assert_eq!(fs::read(Path::new(&safety).join("mods/a"))?, b"new");
         assert_eq!(fs::read(r.join("saves/world"))?, b"safe");
+        assert_eq!(fs::read(state)?, b"current release metadata");
         assert!(change(r, "minecraft", Some("../escape")).is_err());
+        Ok(())
+    }
+    #[test]
+    fn deleted_folders_can_be_restored_and_reverted() -> Result<()> {
+        for game in ["stardew", "minecraft"] {
+            let t = tempfile::tempdir()?;
+            let root = t.path();
+            fs::write(root.join("Stardew Valley.dll"), "")?;
+            for name in scope(game)? {
+                fs::create_dir(root.join(name))?;
+                fs::write(root.join(name).join("file"), "original")?;
+            }
+            change(root, game, None)?;
+            let missing = root.join(scope(game)?[0]);
+            fs::remove_dir_all(&missing)?;
+            assert!(change(root, game, None).is_err());
+            let id = &list(root, game)?[0].id;
+            let safety = change(root, game, Some(id))?;
+            assert_eq!(fs::read(missing.join("file"))?, b"original");
+            let safety_id = Path::new(&safety).file_name().unwrap().to_str().unwrap();
+            change(root, game, Some(safety_id))?;
+            assert!(!missing.try_exists()?);
+        }
+        Ok(())
+    }
+    #[test]
+    fn damaged_entries_are_isolated_but_never_restored() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        fs::create_dir(root.join("mods"))?;
+        fs::create_dir(root.join("config"))?;
+        let backup = PathBuf::from(change(root, "minecraft", None)?);
+        let dir = backup.parent().unwrap();
+        let broken = "20000101000000000000000";
+        fs::create_dir(dir.join(broken))?;
+        fs::write(dir.join(broken).join("snapshot.json"), "{")?;
+        let items = list(root, "minecraft")?;
+        assert_eq!(items.len(), 1);
+        assert!(change(root, "minecraft", Some(broken)).is_err());
+        fs::remove_dir(backup.join("config"))?;
+        assert!(change(root, "minecraft", Some(&items[0].id)).is_err());
+        assert!(root.join("config").is_dir());
+        Ok(())
+    }
+    #[test]
+    fn cross_base_restore_is_rejected_before_swapping() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        fs::create_dir(root.join("mods"))?;
+        fs::create_dir(root.join("config"))?;
+        let marker = root.join(".nstut-tfg-base-1");
+        fs::write(&marker, "one")?;
+        change(root, "minecraft", None)?;
+        let id = &list(root, "minecraft")?[0].id;
+        fs::write(root.join("mods/file"), "new")?;
+        fs::write(&marker, "two")?;
+        assert!(change(root, "minecraft", Some(id)).is_err());
+        fs::write(&marker, "one")?;
+        fs::write(root.join(".nstut-tfg-base-2"), "two")?;
+        assert!(change(root, "minecraft", Some(id)).is_err());
+        assert_eq!(fs::read(root.join("mods/file"))?, b"new");
+        assert_eq!(list(root, "minecraft")?.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn failed_second_swap_rolls_back_even_if_first_folder_was_missing() -> Result<()> {
+        let t = tempfile::tempdir()?;
+        let root = t.path();
+        let stage = root.join("stage");
+        let old = root.join("old");
+        fs::create_dir_all(stage.join("mods"))?;
+        fs::create_dir(&old)?;
+        fs::create_dir(root.join("config"))?;
+        fs::write(root.join("config/file"), "original")?;
+        fs::write(stage.join("config"), "not a directory")?;
+        assert!(replace_folders(root, "minecraft", &stage, &old).is_err());
+        assert!(!root.join("mods").try_exists()?);
+        assert!(stage.join("mods").is_dir());
+        assert_eq!(fs::read(root.join("config/file"))?, b"original");
         Ok(())
     }
     #[test]
