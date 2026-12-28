@@ -162,7 +162,7 @@ dd { margin: 0 0 8px; font-size: 12px; }
 .farmPicker code { display: block; margin-top: 6px; }
 .farmPicker div { min-width: 0; }
 .farmPicker button { flex-shrink: 0; }
-.farmReview { padding: 0; margin-top: 10px; }
+.farmReview { padding: 0; margin-top: 10px; max-height: 38vh; overflow-y: auto; overflow-wrap: anywhere; }
 .farmReview li { border-top: 1px solid #30404a; padding: 9px 0; }
 .farmReview li span:last-child { color: #a7ddc1; text-align: right; }
 

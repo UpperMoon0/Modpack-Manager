@@ -182,7 +182,7 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
   return <>
     <p>{games.stardew.pack} · NsTut edition</p>
     {linking ? <p className="muted">Choose your Stardew Valley game folder. Manager checks the installed mods against the latest pack. Adding the folder leaves your files unchanged.</p> :
-    <p className="muted">Close Stardew Valley first. Choose the game folder. Manager installs SMAPI if needed, plus Content Patcher, OhoDavi portraits, the Penny patch and Simple Logistics.</p>}
+    <p className="muted">Close Stardew Valley first. Choose the game folder. Manager installs SMAPI if needed, then checks each mod listed in the stable pack.</p>}
     <div className="farmPicker">
       <div><strong>Game folder</strong><code>{paths.root || "Stardew Valley"}</code></div>
       <button className="secondary" disabled={!!pending} onClick={() => void choose("root")}>Choose folder</button>

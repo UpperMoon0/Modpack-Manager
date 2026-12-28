@@ -23,7 +23,11 @@ const LOADER: &str = if cfg!(windows) {
 } else {
     "StardewModdingAPI"
 };
-const LAUNCHER: &str = if cfg!(windows) { LOADER } else { "StardewValley" };
+const LAUNCHER: &str = if cfg!(windows) {
+    LOADER
+} else {
+    "StardewValley"
+};
 const MODS: [(&str, &str, &str); 4] = [
     (
         "ContentPatcher",
@@ -140,7 +144,21 @@ fn validate(root: &Path) -> Result<()> {
 }
 
 type Files = BTreeMap<PathBuf, Vec<u8>>;
-fn private_files(archive: &[u8], expected: &str) -> Result<Files> {
+impl Pack {
+    fn mods(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        MODS.into_iter().chain(
+            self.extras
+                .iter()
+                .map(|(f, i, n)| (f.as_str(), i.as_str(), n.as_str())),
+        )
+    }
+}
+
+fn private_files(
+    archive: &[u8],
+    expected: &str,
+    extras: &[(String, String, String)],
+) -> Result<Files> {
     let file = Cursor::new(archive);
     ensure!(archive.len() <= 64 * 1024 * 1024, "Unexpected pack size");
     let mut zip = ZipArchive::new(file)?;
@@ -156,7 +174,12 @@ fn private_files(archive: &[u8], expected: &str) -> Result<Files> {
         ensure!(
             MODS[..3]
                 .iter()
-                .any(|(folder, ..)| rel.starts_with(Path::new("Mods").join(folder)))
+                .map(|m| m.0)
+                .chain(extras.iter().map(|m| m.0.as_str()))
+                .any(|folder| rel.starts_with(Path::new("Mods").join(folder)))
+                && name
+                    .split('/')
+                    .all(|s| !s.is_empty() && s != "." && !s.ends_with(['.', ' ']))
                 && rel
                     .components()
                     .all(|p| matches!(p, std::path::Component::Normal(_)))
@@ -171,7 +194,7 @@ fn private_files(archive: &[u8], expected: &str) -> Result<Files> {
 }
 
 fn payload(loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
-    let mut result = private_files(&pack.archive, &pack.local_index)?;
+    let mut result = private_files(&pack.archive, &pack.local_index, &pack.extras)?;
     let mut logistics = ZipArchive::new(Cursor::new(pack.logistics.as_slice()))?;
     for name in ["manifest.json", "NsTut.Automation.dll"] {
         let rel = format!("NsTut.Automation/{name}");
@@ -180,14 +203,14 @@ fn payload(loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
             read_entry(&mut logistics, &rel, 16000000)?,
         );
     }
-    for (i, (folder, id, ..)) in MODS.iter().enumerate() {
+    for (i, (folder, id, ..)) in pack.mods().enumerate() {
         let bytes = result
             .get(&Path::new("Mods").join(folder).join("manifest.json"))
             .context("Missing mod manifest")?;
         let found: Manifest =
             json5::from_str(std::str::from_utf8(bytes)?.trim_start_matches('\u{feff}'))?;
         ensure!(
-            found.id == *id && found.version == pack.versions[i + 1],
+            found.id == id && found.version == pack.versions[i + 1],
             "Wrong mod or version in {folder}"
         );
     }
@@ -316,9 +339,9 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
             }
             let path = checked(root, entry.path().strip_prefix(root)?)?;
             if let Ok(found) = manifest(&path) {
-                for (folder, id) in MODS
-                    .iter()
-                    .map(|&(f, id, _)| (f, id))
+                for (folder, id) in pack
+                    .mods()
+                    .map(|(f, id, _)| (f, id))
                     .chain(BUNDLED.into_iter().filter(|_| install_loader))
                 {
                     if found.id.eq_ignore_ascii_case(id) {
@@ -343,7 +366,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         },
         changes: 0,
     }];
-    for (i, (folder, id, name)) in MODS.into_iter().enumerate() {
+    for (i, (folder, id, name)) in pack.mods().enumerate() {
         let target = pack.versions[i + 1].as_str();
         let path = checked(root, &Path::new("Mods").join(folder).join("manifest.json"))?;
         let installed = if path.exists() {
@@ -401,8 +424,8 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         let Some(edit) = change(&rel, &path, previous.as_deref(), bytes)? else {
             continue;
         };
-        let index = MODS
-            .iter()
+        let index = pack
+            .mods()
             .position(|(dir, ..)| rel.starts_with(Path::new("Mods").join(dir)))
             .map_or(0, |i| i + 1);
         components[index].changes += 1;
@@ -567,7 +590,10 @@ mod tests {
         let root = temp.path();
         let wrapper = root.join("StardewValley");
         let loader = root.join(LOADER);
-        fs::write(&wrapper, "#!/bin/sh\n# StardewModdingAPI\n./'Stardew Valley'")?;
+        fs::write(
+            &wrapper,
+            "#!/bin/sh\n# StardewModdingAPI\n./'Stardew Valley'",
+        )?;
         fs::write(&loader, "loader")?;
         #[cfg(target_os = "linux")]
         {
@@ -611,6 +637,26 @@ mod tests {
     }
 
     #[test]
+    fn additional_files_require_declared_folder_and_digest() {
+        let path = "Mods/Example/manifest.json";
+        let index = serde_json::to_vec(&BTreeMap::from([(path, hash(b"test"))])).unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in [("files.json", index.as_slice()), (path, b"test".as_slice())] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data).unwrap();
+        }
+        let data = zip.finish().unwrap().into_inner();
+        let extras = [("Example".into(), "Author.Mod".into(), "Example".into())];
+        assert!(private_files(&data, &hash(&index), &[]).is_err());
+        assert!(private_files(&data, "bad", &extras).is_err());
+        assert_eq!(
+            private_files(&data, &hash(&index), &extras).unwrap()[Path::new(path)],
+            b"test"
+        );
+    }
+
+    #[test]
     fn untrusted_pack_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("pack.zip");
@@ -619,7 +665,7 @@ mod tests {
             .unwrap();
         zip.write_all(br#"{"../../example":"bad"}"#).unwrap();
         zip.finish().unwrap();
-        assert!(private_files(&fs::read(file).unwrap(), "untrusted").is_err());
+        assert!(private_files(&fs::read(file).unwrap(), "untrusted", &[]).is_err());
     }
 
     #[tokio::test]

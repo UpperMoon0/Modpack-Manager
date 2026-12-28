@@ -2,6 +2,10 @@
 
 See [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases) for the full release history and downloadable files. For current installation instructions, start with the [user guide](README.md).
 
+## 2.0.2
+
+- Review, install and repair additional Stardew Valley mods as the pack grows. Existing packs still work.
+
 ## 2.0.1
 
 - Browse available packs, manage installations and review updates in one Library. Follow active transfers without leaving the page.

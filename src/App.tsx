@@ -343,7 +343,7 @@ export default function App() {
  const detailRoot=detailFarm?.root ?? selectedRoot;
  const detailHistory=activity.filter(e=>activityGame(e)===detailId && rootKey(e.root)===rootKey(detailRoot));
  const matches=(id:Game,root:string)=>(filter==="all" || filter===id) &&
-  [games[id].name,games[id].pack,root,id==="minecraft"?"TFG":"SMAPI Penny Simple Logistics"].join(" ").toLowerCase().includes(search.trim().toLowerCase());
+  [games[id].name,games[id].pack,root,id==="minecraft"?"TFG":["SMAPI Penny Simple Logistics",...(farms.find(f=>f.root===root)?.components??[]).map(c=>c.name)].join(" ")].join(" ").toLowerCase().includes(search.trim().toLowerCase());
  const visiblePacks=packs.filter(p=>matches("minecraft",p.root));
  const visibleFarms=farms.filter(f=>matches("stardew",f.root));
  const offerMinecraft=!packs.length && matches("minecraft","");

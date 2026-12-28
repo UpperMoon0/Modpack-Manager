@@ -29,6 +29,8 @@ struct Mod {
     version: String,
     url: Option<String>,
     sha256: Option<String>,
+    folder: Option<String>,
+    name: Option<String>,
     project: Option<u64>,
     file: Option<u64>,
 }
@@ -36,6 +38,7 @@ pub struct Pack {
     pub version: String,
     pub digest: String,
     pub local_index: String,
+    pub(super) extras: Vec<(String, String, String)>,
     pub versions: Vec<String>,
     pub archive: Arc<Vec<u8>>,
     pub logistics: Arc<Vec<u8>>,
@@ -62,6 +65,58 @@ fn check_pointer(text: &str) -> Result<Release> {
     Ok(p)
 }
 
+fn check_extras(items: &[Mod]) -> Result<()> {
+    let mut reserved = std::collections::HashSet::from(["smapi".to_owned()]);
+    for (folder, id) in MODS.iter().map(|&(f, i, _)| (f, i)).chain(super::BUNDLED) {
+        reserved.extend([folder.to_lowercase(), id.to_lowercase()]);
+    }
+    let mut names = std::collections::HashSet::from(["smapi".to_owned()]);
+    names.extend(MODS.iter().map(|m| m.2.to_lowercase()));
+    for item in items {
+        version(&item.version)?;
+        let folder = item.folder.as_deref().context("Missing mod folder")?;
+        let name = item.name.as_deref().context("Missing display name")?;
+        ensure!(
+            item.source == "local"
+                && item.url.is_none()
+                && item.file.is_none()
+                && item.project.is_none()
+                && !name.is_empty()
+                && name.trim() == name
+                && names.insert(name.to_lowercase())
+                && name.len() <= 128
+                && !name.chars().any(char::is_control),
+            "Invalid additional Stardew mod"
+        );
+        for key in [folder, item.id.as_str()] {
+            ensure!(
+                (1..=100).contains(&key.len())
+                    && key.as_bytes()[0].is_ascii_alphanumeric()
+                    && !key.ends_with('.')
+                    && key
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                    && !reserved.contains(&key.to_lowercase()),
+                "Invalid or duplicate mod identifier"
+            );
+        }
+        let stem = folder
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        ensure!(
+            !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+                && !(stem.len() == 4
+                    && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                    && stem.as_bytes()[3].is_ascii_digit()),
+            "Reserved folder"
+        );
+        reserved.extend([folder.to_lowercase(), item.id.to_lowercase()]);
+    }
+    Ok(())
+}
+
 fn check_catalog(pointer: &Release, bytes: &[u8]) -> Result<Catalog> {
     ensure!(
         pointer.managed_mods_sha256 == hash(bytes),
@@ -69,10 +124,10 @@ fn check_catalog(pointer: &Release, bytes: &[u8]) -> Result<Catalog> {
     );
     let c: Catalog = serde_json::from_slice(bytes)?;
     ensure!(
-        c.schema_version == 1 && c.mods.len() == MODS.len() + 1,
+        c.schema_version == 1 && (MODS.len() + 1..=256).contains(&c.mods.len()),
         "Unknown Stardew mod list"
     );
-    for (i, item) in c.mods.iter().enumerate() {
+    for (i, item) in c.mods.iter().take(MODS.len() + 1).enumerate() {
         version(&item.version)?;
         let id = if i == 0 { "SMAPI" } else { MODS[i - 1].1 };
         ensure!(item.id == id, "Expected {id} in the Stardew pack");
@@ -83,6 +138,7 @@ fn check_catalog(pointer: &Release, bytes: &[u8]) -> Result<Catalog> {
             );
         }
     }
+    check_extras(&c.mods[MODS.len() + 1..])?;
     let loader = &c.mods[0];
     let v = &loader.version;
     let official = format!(
@@ -217,6 +273,18 @@ pub async fn resolve() -> Result<Pack> {
         version: release.overlay_version,
         digest: release.managed_mods_sha256,
         local_index: catalog.private_index_sha256,
+        extras: catalog
+            .mods
+            .iter()
+            .skip(MODS.len() + 1)
+            .map(|m| {
+                (
+                    m.folder.clone().unwrap_or_default(),
+                    m.id.clone(),
+                    m.name.clone().unwrap_or_default(),
+                )
+            })
+            .collect(),
         versions: catalog.mods.into_iter().map(|m| m.version).collect(),
         archive,
         logistics,
@@ -246,6 +314,31 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[test]
+    fn archive_extensions_are_scoped_and_unique() {
+        let make = |folder: &str, source: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id":"NsTut.A","folder":folder,"name":"A","source":source,"version":"1.0.0"
+            }))
+            .unwrap()
+        };
+        assert!(check_extras(&[]).is_ok());
+        assert!(check_extras(&[make("A", "local")]).is_ok());
+        for bad in [
+            "../escape",
+            "NUL.txt",
+            "consolecommands",
+            "ContentPatcher",
+            "A.",
+            "A:B",
+            "",
+        ] {
+            assert!(check_extras(&[make(bad, "local")]).is_err());
+        }
+        assert!(check_extras(&[make("A", "github")]).is_err());
+        assert!(check_extras(&[make("A", "local"), make("a", "local")]).is_err());
     }
 
     #[test]
