@@ -23,6 +23,7 @@ const LOADER: &str = if cfg!(windows) {
 } else {
     "StardewModdingAPI"
 };
+const LAUNCHER: &str = if cfg!(windows) { LOADER } else { "StardewValley" };
 const MODS: [(&str, &str, &str); 4] = [
     (
         "ContentPatcher",
@@ -298,8 +299,8 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         inspect_bundled(root, &pack.versions[0])?;
     } else {
         // Don't mix files from the pinned installer into a newer runtime.
+        checked_smapi_launcher(root, LAUNCHER)?;
         for name in [
-            LOADER,
             "StardewModdingAPI.deps.json",
             "StardewModdingAPI.runtimeconfig.json",
             "smapi-internal/SMAPI.Toolkit.dll",
@@ -311,21 +312,6 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
             ensure!(
                 path.is_file() && path.metadata()?.len() > 0,
                 "Repair your newer SMAPI installation first. Missing or empty {name}"
-            );
-        }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            for name in [LOADER, "StardewValley"] {
-                let path = checked(root, Path::new(name))?;
-                ensure!(
-                    path.metadata()?.permissions().mode() & 0o100 != 0,
-                    "Repair your newer SMAPI installation. {name} is not executable"
-                );
-            }
-            ensure!(
-                fs::read_to_string(root.join("StardewValley"))?.contains("StardewModdingAPI"),
-                "Restore your newer SMAPI launcher first"
             );
         }
     }
@@ -447,22 +433,53 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
             free_bytes: fs2::available_space(root).ok(),
             fingerprint: hex::encode(fingerprint.finalize()),
             backup: None,
-            launcher: root.join(if cfg!(windows) {
-                LOADER
-            } else {
-                "StardewValley"
-            }),
+            launcher: root.join(LAUNCHER),
         },
         changes,
     ))
 }
 
+// Steam verification can restore the vanilla Linux wrapper while leaving the
+// SMAPI DLL in place. Check both the wrapper and its executable before Play.
+fn checked_smapi_launcher(root: &Path, launcher: &str) -> Result<PathBuf> {
+    let executable = |name: &str| -> Result<PathBuf> {
+        let path = checked(root, Path::new(name))?;
+        ensure!(
+            path.is_file() && path.metadata()?.len() > 0,
+            "Repair SMAPI first. Missing or empty {name}"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(
+                path.metadata()?.permissions().mode() & 0o100 != 0,
+                "Repair SMAPI first. {name} is not executable"
+            );
+        }
+        Ok(path)
+    };
+    let loader = executable(LOADER)?;
+    if launcher == LOADER {
+        return Ok(loader);
+    }
+    let wrapper = executable(launcher)?;
+    ensure!(
+        wrapper.metadata()?.len() <= 65536
+            && fs::read_to_string(&wrapper)?.lines().any(|line| {
+                !line.trim_start().starts_with('#') && line.contains("StardewModdingAPI")
+            }),
+        "Restore the SMAPI launcher before playing"
+    );
+    Ok(wrapper)
+}
+
 pub fn launcher_path(root: &Path) -> Result<PathBuf> {
     validate(root)?;
-    ensure!(platform::loader_version(root)?.is_some(), "Install SMAPI before playing");
-    let path = checked(root, Path::new(if cfg!(windows) { LOADER } else { "StardewValley" }))?;
-    ensure!(path.is_file(), "SMAPI launcher missing. Check or repair this installation.");
-    Ok(path)
+    ensure!(
+        platform::loader_version(root)?.is_some(),
+        "Install SMAPI before playing"
+    );
+    checked_smapi_launcher(root, LAUNCHER)
 }
 
 pub fn plan(root: &Path, pack: &Pack) -> Result<StardewPlan> {
@@ -536,6 +553,34 @@ mod tests {
             cfg!(windows) && expected.exists()
         );
         assert!(!same_folder(&actual, &d.path().join("Moved")));
+    }
+
+    #[test]
+    fn linux_play_rejects_vanilla_wrapper_and_missing_loader() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let wrapper = root.join("StardewValley");
+        let loader = root.join(LOADER);
+        fs::write(&wrapper, "#!/bin/sh\n# StardewModdingAPI\n./'Stardew Valley'")?;
+        fs::write(&loader, "loader")?;
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+            fs::set_permissions(&loader, fs::Permissions::from_mode(0o755))?;
+        }
+        assert!(checked_smapi_launcher(root, "StardewValley").is_err());
+        fs::write(&wrapper, "#!/bin/sh\n./StardewModdingAPI")?;
+        assert_eq!(checked_smapi_launcher(root, "StardewValley")?, wrapper);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&loader, fs::Permissions::from_mode(0o644))?;
+            assert!(checked_smapi_launcher(root, "StardewValley").is_err());
+        }
+        fs::remove_file(loader)?;
+        assert!(checked_smapi_launcher(root, "StardewValley").is_err());
+        Ok(())
     }
 
     #[test]

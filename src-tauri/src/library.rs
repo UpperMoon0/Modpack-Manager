@@ -66,14 +66,32 @@ pub(crate) async fn minecraft_locations() -> Locations {
     Locations { parent, instances }
 }
 
-fn prism(root: &Path) -> Result<Command, String> {
+// Prism launches an entire instance by ID. Never turn an arbitrary nested
+// installation (e.g. a backup) into a request to play its parent instance.
+fn prism_instance(root: &Path) -> Result<(&Path, &str), String> {
     let instance = root.parent().ok_or("Missing Prism instance")?;
-    let Some(id) = instance.file_name().and_then(|s| s.to_str()) else {
-        return Err("Invalid Prism instance name".into());
-    };
-    if id.starts_with('-')
-        || !instance.join("instance.cfg").is_file()
-        || !prism_dirs()
+    let id = instance
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.starts_with('-'))
+        .ok_or("Invalid Prism instance name")?;
+    let folder = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if ![".minecraft", "minecraft"].iter().any(|&expected| {
+        folder == expected || (cfg!(windows) && folder.eq_ignore_ascii_case(expected))
+    }) {
+        return Err("Choose the .minecraft or minecraft folder inside your Prism instance.".into());
+    }
+    Ok((instance, id))
+}
+
+fn prism(root: &Path) -> Result<Command, String> {
+    let (instance, id) = prism_instance(root)?;
+    let dirs = prism_dirs();
+    if !instance.join("instance.cfg").is_file()
+        || !dirs
             .iter()
             .any(|dir| dir.is_dir() && instance.parent() == Some(dir.as_path()))
     {
@@ -93,7 +111,7 @@ fn prism(root: &Path) -> Result<Command, String> {
         .find(|p| p.is_file())
         .ok_or("Open Prism Launcher manually. Its executable wasn’t found.")?;
     #[cfg(not(windows))]
-    let program = if instance.starts_with(prism_dirs().get(1).ok_or("No Prism folder")?) {
+    let program = if instance.starts_with(dirs.get(1).ok_or("No Prism folder")?) {
         "/usr/bin/flatpak"
     } else {
         "/usr/bin/prismlauncher"
@@ -154,4 +172,19 @@ pub(crate) async fn change_snapshot(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prism_launch_targets_only_game_folders() {
+        for suffix in [".minecraft", "minecraft"] {
+            let game = Path::new("instances/TFG NsTut").join(suffix);
+            assert_eq!(prism_instance(&game).unwrap().1, "TFG NsTut");
+        }
+        assert!(prism_instance(Path::new("instances/TFG/backup")).is_err());
+        assert!(prism_instance(Path::new("instances/-bad/.minecraft")).is_err());
+    }
 }
