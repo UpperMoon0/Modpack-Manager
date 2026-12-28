@@ -180,3 +180,12 @@ dd { margin: 0 0 8px; font-size: 12px; }
 .farmReview { padding: 0; margin-top: 10px; }
 .farmReview li { border-top: 1px solid #30404a; padding: 9px 0; }
 .farmReview li span:last-child { color: #a7ddc1; text-align: right; }
+
+.gameChoices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.gameChoices button { grid-template-columns: 1fr; gap: 6px; padding: 22px; }
+.gameChoices .choiceIcon { grid-row: auto; margin-bottom: 12px; }
+.gameChoices .stardew .choiceIcon { background: #233e37; border-color: #44695b; color: #a7e1b4; }
+.gameChoices strong { font-size: 16px; }
+.gameChoices button > span:last-child { font-size: 12px; }
+.wizardChoices button:focus-visible { outline: 2px solid #90cdd3; outline-offset: 2px; }
+@media (max-width: 540px) { .gameChoices { grid-template-columns: 1fr; } }

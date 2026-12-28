@@ -31,6 +31,25 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe("Manager navigation", () => {
+ it.each(["Add pack","Add your first pack"])("starts %s with two games and scopes each action and Back button", (entry) => {
+  render(<App />);
+  fireEvent.click(screen.getByRole("button",{name:entry}));
+  const dialog=within(screen.getByRole("dialog"));
+  expect(dialog.getByRole("heading",{name:"Choose a game"})).toBeTruthy();
+  expect(dialog.queryByText("Install new pack")).toBeNull();
+  fireEvent.click(dialog.getByRole("button",{name:/Minecraft/}));
+  fireEvent.click(dialog.getByRole("button",{name:/Use existing installation/}));
+  fireEvent.change(dialog.getByRole("textbox"),{target:{value:"/minecraft"}});
+  fireEvent.click(dialog.getByText("Back"));
+  expect(dialog.getByRole("heading",{name:"Minecraft"})).toBeTruthy();
+  fireEvent.click(dialog.getByText("Back"));
+  fireEvent.click(dialog.getByRole("button",{name:/Stardew Valley/}));
+  expect(screen.getByRole("dialog").textContent).not.toMatch(/Minecraft|TFG|Prism|Forge/);
+  expect(dialog.getByText("Install new pack")).toBeTruthy();
+  expect(dialog.getByText("Use existing installation")).toBeTruthy();
+  expect(mocks.invoke).not.toHaveBeenCalled();
+  expect(mocks.installPlan).not.toHaveBeenCalled();
+ });
  it.each(["current", "repair", "new release"] as const)("discards the completed update plan while verifying, then shows %s", async (outcome) => {
   const root="/packs/one/.minecraft",other="/packs/two/.minecraft",version="0.13.17-nstut.2";
   const verification=deferred<TfgPlanResponse>();
@@ -206,14 +225,14 @@ describe("Manager navigation", () => {
  });
  it("validates a new install in a wizard and passes the reviewed version to installation",async()=>{
   mocks.installPlan.mockResolvedValue({version:"0.13.12-nstut.1",destination:"/new/TerraFirmaGreg-NsTut-2",artifactCount:304,minecraftVersion:"1.20.1",forgeVersion:"47.4.13"});mocks.install.mockResolvedValue({version:"0.13.12-nstut.1",minecraftRoot:"/new/TerraFirmaGreg-NsTut-2/.minecraft",instancePath:"/new/TerraFirmaGreg-NsTut-2",archivePath:"/new/TerraFirmaGreg-NsTut-2/TFG.zip"});
-  render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add your first pack"}));fireEvent.click(screen.getByRole("button",{name:/Install new/}));
+  render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add your first pack"}));fireEvent.click(screen.getByRole("button",{name:/Minecraft/}));fireEvent.click(screen.getByRole("button",{name:/Install new/}));
   fireEvent.change(screen.getByRole("textbox",{name:"Parent folder"}),{target:{value:"/new"}});fireEvent.click(screen.getByRole("button",{name:"Continue"}));await screen.findByText("Ready to install");
   expect(mocks.installPlan).toHaveBeenCalledWith("/new");expect(screen.getByText("/new/TerraFirmaGreg-NsTut-2")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"Install pack"}));await screen.findByText("Your pack is ready");expect(mocks.install).toHaveBeenCalledWith("/new/TerraFirmaGreg-NsTut-2","0.13.12-nstut.1");expect(screen.getByText("/new/TerraFirmaGreg-NsTut-2/TFG.zip")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"View pack"}));expect(localStorage.getItem(ROOT_KEY)).toBe("/new/TerraFirmaGreg-NsTut-2/.minecraft");
  });
  it("does not register an invalid existing folder",async()=>{
-  mocks.plan.mockRejectedValue(new Error("Not a compatible pack"));render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add your first pack"}));fireEvent.click(screen.getByRole("button",{name:/Use existing installation/}));
+  mocks.plan.mockRejectedValue(new Error("Not a compatible pack"));render(<App />);fireEvent.click(screen.getByRole("button",{name:"Add your first pack"}));fireEvent.click(screen.getByRole("button",{name:/Minecraft/}));fireEvent.click(screen.getByRole("button",{name:/Use existing installation/}));
   fireEvent.change(screen.getByRole("textbox",{name:"Game folder"}),{target:{value:"/wrong"}});fireEvent.click(screen.getByRole("button",{name:"Add installation"}));await screen.findByText("Not a compatible pack");expect(JSON.parse(localStorage.getItem(PACKS_KEY)!)).toEqual([]);expect(localStorage.getItem(ROOT_KEY)).toBeNull();
  });
 });
@@ -242,6 +261,7 @@ describe("Stardew packs", () => {
   const app=render(<App />);
   fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
   fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
+  fireEvent.click(screen.getByRole("button",{name:/Install new pack/}));
   await screen.findByText(root);
   fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
   await screen.findByText("Simple Logistics");
@@ -261,6 +281,34 @@ describe("Stardew packs", () => {
   version:"1.6.15-nstut.4",components:[{name:"Simple Logistics", installed:null,target:"0.10.0",changes:2}],
   changes:2,fingerprint:"checked",launcher:"/game/StardewValley",backup:"/game/.modpack-manager/backup"
  };
+ it("links a partial Stardew installation read-only and shows its own mods and history after restart", async () => {
+  const root="/games/valley";
+  mocks.invoke.mockImplementation(async cmd => cmd==="stardew_defaults" ? root : cmd==="latest_stardew" ? sample.version : sample);
+  localStorage.setItem(ACTIVITY_KEY,JSON.stringify([{id:"old",title:"Minecraft event",root,detail:"",status:"success",at:"2026-01-01"}]));
+  render(<App />);
+  fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
+  fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
+  fireEvent.click(screen.getByRole("button",{name:/Use existing installation/}));
+  await screen.findByText(root);
+  fireEvent.click(screen.getByText("Review pack"));
+  fireEvent.click(await screen.findByText("Add installation"));
+  expect(mocks.invoke.mock.calls.filter(([cmd]) => cmd==="stardew_pack")).toEqual([["stardew_pack",{root,expected:null}]]);
+  expect(localStorage.getItem(ROOT_KEY)).toBeNull();
+  cleanup();
+  render(<App />);
+  expect(await screen.findByText("Review changes")).toBeTruthy();
+  expect(screen.queryByText("Simple Logistics 0.10.0")).toBeNull();
+  fireEvent.click(screen.getByText("Details →"));
+  fireEvent.click(screen.getByRole("tab",{name:"Mods"}));
+  expect(screen.getByText("Missing")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab",{name:"Update history"}));
+  expect(screen.getByText(/Linked existing installation/)).toBeTruthy();
+  expect(screen.queryByText("Minecraft event")).toBeNull();
+  fireEvent.click(screen.getByRole("button",{name:"Review changes"}));
+  fireEvent.click(screen.getByText("Cancel"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(mocks.plan).not.toHaveBeenCalled();
+ });
  it("keeps launch and backup details after a successful install with unavailable library storage", async () => {
   const storage=Storage.prototype.setItem;
   const spy=vi.spyOn(Storage.prototype,"setItem").mockImplementation(function(this: Storage,key,value){
@@ -272,6 +320,7 @@ describe("Stardew packs", () => {
    render(<App />);
    fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
    fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
+  fireEvent.click(screen.getByRole("button",{name:/Install new pack/}));
    await screen.findByText("/game");
    fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
    fireEvent.click(await screen.findByRole("button",{name:"Install pack"}));
@@ -298,7 +347,7 @@ describe("Stardew packs", () => {
   fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
   fireEvent.click(await screen.findByRole("button",{name:"Apply changes"}));
   await screen.findByText("Installation complete.");
-  expect(JSON.parse(localStorage.getItem("modpack-manager.stardew")!)).toEqual([{...farm,root:"/game",launcher:sample.launcher}]);
+  expect(JSON.parse(localStorage.getItem("modpack-manager.stardew")!)).toEqual([{...farm,root:"/game",launcher:sample.launcher,components:[{name:"Simple Logistics",version:"0.10.0"}]}]);
  });
  it("blocks dialog dismissal and app restart during a commit and releases the lock on error", async () => {
   const pending=deferred<typeof sample>();
@@ -308,6 +357,7 @@ describe("Stardew packs", () => {
   const app=render(<App />);
   fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
   fireEvent.click(screen.getByRole("button",{name:/Stardew Valley/}));
+  fireEvent.click(screen.getByRole("button",{name:/Install new pack/}));
   await screen.findByText("/game");
   fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
   fireEvent.click(await screen.findByRole("button",{name:"Install pack"}));
