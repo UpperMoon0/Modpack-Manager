@@ -26,7 +26,7 @@ export function AvailablePack({game,busy,choose}:{game:Game;busy:boolean;choose:
    <div className="packBody">
     <h2>{pack}</h2><p>{descriptions[game]}</p>
     <div className="packActions"><span>Available to install</span>
-     <button className="secondary" aria-label={"Add "+pack} disabled={busy} onClick={()=>choose(game)}><Icon name="plus"/>Add to library</button>
+     <button className="secondary" aria-label={"Add to library · "+pack} disabled={busy} onClick={()=>choose(game)}><Icon name="plus"/>Add to library</button>
     </div>
    </div>
   </article></div>

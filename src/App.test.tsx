@@ -408,7 +408,7 @@ describe("Multi-game library",()=>{
   render(<App/>);
   expect(screen.getAllByRole("article")).toHaveLength(2);
   expect(screen.getAllByText("Add to library")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button",{name:"Add Portraits & Logistics"}));
+  fireEvent.click(screen.getByRole("button",{name:"Add to library · Portraits & Logistics"}));
   expect(screen.getByRole("dialog",{name:"Stardew Valley"})).toBeTruthy();
   fireEvent.click(screen.getByText("Back"));
   expect(screen.getByRole("dialog",{name:"Choose a game"})).toBeTruthy();
@@ -438,12 +438,48 @@ describe("Multi-game library",()=>{
   fireEvent.change(dialog.getByRole("textbox",{name:"Parent folder"}),{target:{value:"/new"}});
   fireEvent.click(dialog.getByText("Continue"));
   fireEvent.click(await dialog.findByText("Install pack"));
+  expect(screen.queryByRole("region",{name:"Pack transfers",hidden:true})).toBeNull();
   fireEvent.click(dialog.getByText("Continue in background"));
+  expect(screen.getByRole("region",{name:"Pack transfers"})).toBeTruthy();
   fireEvent.click(within(screen.getByRole("region",{name:"Stardew Valley"})).getByText("Details →"));
   fireEvent.click(screen.getByRole("tab",{name:"Mods"}));
   await act(async()=>pending.resolve({version:"2",minecraftRoot:"/new/TFG/.minecraft",instancePath:"/new/TFG",archivePath:"/new/TFG/TFG.zip"}));
   expect(screen.getByRole("tab",{name:"Mods",selected:true})).toBeTruthy();
   expect(screen.getByText("Simple Logistics")).toBeTruthy();
+ });
+ it("keeps final queue verification visible across pages even when the pack is filtered out",async()=>{
+  const verification=deferred<TfgPlanResponse>();
+  mocks.plan.mockResolvedValue(plan(root,"2",1));
+  mocks.apply.mockImplementation(async()=>{
+   mocks.plan.mockReturnValue(verification.promise);
+   return {state:state("2"),changedPaths:1};
+  });
+  render(<App/>);
+  fireEvent.click(screen.getByRole("radio",{name:"Minecraft"}));
+  fireEvent.click(await screen.findByText("Review all updates"));
+  fireEvent.click(await screen.findByText("Apply updates"));
+  await screen.findByText("Verifying TerraFirmaGreg");
+  fireEvent.click(screen.getByRole("radio",{name:"Stardew Valley"}));
+  fireEvent.click(screen.getByRole("button",{name:"Activity"}));
+  expect(screen.getByText("Verifying TerraFirmaGreg")).toBeTruthy();
+  fireEvent.click(screen.getByText(/View transfer/));
+  expect(screen.getByText("Verifying TerraFirmaGreg")).toBeTruthy();
+  await act(async()=>verification.resolve(plan(root,"2")));
+  expect(screen.queryByText("Verifying TerraFirmaGreg")).toBeNull();
+ });
+ it("changes the Stardew folder without installing files",async()=>{
+  mocks.open.mockResolvedValue("/new-farm");
+  mocks.invoke.mockImplementation(async cmd=>cmd==="latest_stardew"?"new":{version:"new",changes:1,launcher:"/new-farm/SMAPI",components:[{name:"Simple Logistics",installed:"1",target:"2"}]});
+  render(<App/>);
+  fireEvent.click(within(screen.getByRole("region",{name:"Stardew Valley"})).getByText("Details →"));
+  fireEvent.click(screen.getByText("Change folder"));
+  const dialog=within(screen.getByRole("dialog",{name:"Change installation folder"}));
+  fireEvent.click(dialog.getByText("Choose folder"));
+  await dialog.findByText("/new-farm");
+  fireEvent.click(dialog.getByText("Review pack"));
+  fireEvent.click(await dialog.findByText("Change folder"));
+  expect(mocks.invoke.mock.calls.filter(([cmd])=>cmd==="stardew_pack")).toEqual([["stardew_pack",{root:"/new-farm",expected:null}]]);
+  expect(JSON.parse(localStorage.getItem("modpack-manager.stardew")!).map((f:typeof farm)=>f.root)).toEqual(["/new-farm"]);
  });
  it("queues both games, waits for approval and serializes writes with reviewed fingerprints",async()=>{
   const hold=deferred<{state:ReturnType<typeof state>,changedPaths:number}>();

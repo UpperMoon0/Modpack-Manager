@@ -2,6 +2,12 @@
 
 See [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases) for the full release history and downloadable files. For current installation instructions, start with the [user guide](README.md).
 
+## 2.0.1
+
+- Browse available packs, manage installations and review updates in one Library. Follow active transfers without leaving the page.
+- Find folder controls and pending changes in Overview. Mods, Update history and Backups each have a dedicated tab.
+- Change the linked Stardew Valley folder without installing files.
+
 ## 2.0.0
 
 - Choose the game before adding a pack. Discover supported packs and filter the library by game.

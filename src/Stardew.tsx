@@ -197,8 +197,8 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
       <p className="muted">The Penny patch handles portraits and sprites. OhoDavi’s Penny option stays disabled.</p></>}
     {pending && <p role="status">{pending}</p>}
     <div className="dialogActions"><button className="textButton" disabled={!!pending} onClick={() => { if (review) { setReview(undefined); setError(""); } else back(); }}>{initial && !review ? "Cancel" : "Back"}</button>
-      <button className="primary" disabled={busy || !!pending || !paths.root} onClick={() => void run()}>
-        {!review ? "Review pack" : linking ? "Add installation" : review.changes ? (initial ? "Apply changes" : "Install pack") : initial ? "Finish check" : "Add installation"}
+      <button className="primary" disabled={busy || !!pending || !paths.root || !!(linking && initial && rootKey(initial.root)===rootKey(paths.root))} onClick={() => void run()}>
+        {!review ? "Review pack" : linking ? (initial ? "Change folder" : "Add installation") : review.changes ? (initial ? "Apply changes" : "Install pack") : initial ? "Finish check" : "Add installation"}
       </button></div>
   </>;
 }
