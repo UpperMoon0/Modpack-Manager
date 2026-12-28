@@ -90,9 +90,6 @@ nav { display: grid; gap: 6px; }
 .operations > div { background: #0e161b; padding: 13px; display: grid; gap: 6px; }
 .operations strong { font-size: 11px; color: #9abbc9; }
 .operations p { font-size: 11px; }
-.locationPanel { display: flex; justify-content: space-between; gap: 25px; align-items: center; }
-.locationPanel > div:first-child { min-width: 0; }
-.locationPanel h2 { margin-bottom: 12px; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 label { display: grid; gap: 9px; font-size: 12px; color: #a1b2bd; }
 input { background: #0b1318; color: #dce9f1; border: 1px solid #354b57; border-radius: 8px; padding: 11px 12px; width: 100%; min-width: 0; font-size: 12px; }
@@ -155,7 +152,7 @@ dt { font-size: 10px; color: #94adbc; }
 dd { margin: 0 0 8px; font-size: 12px; }
 .archivePath { display: block; padding: 15px; background: #0f1a21; border-radius: 8px; margin-top: 15px; }
 .srOnly { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
-@media (max-width: 900px) { .appShell { grid-template-columns: 175px minmax(0,1fr); } .sidebar { padding: 25px 12px 18px; } .workspace { padding: 28px 24px 110px; } .topbar { padding: 0 24px; } .transferBar { left: 175px; padding: 15px 24px; } .transferBar progress { width: 90px; } .locationPanel { align-items: flex-start; flex-direction: column; } .packGrid { grid-template-columns: repeat(auto-fill, minmax(270px,1fr)); } }
+@media (max-width: 900px) { .appShell { grid-template-columns: 175px minmax(0,1fr); } .sidebar { padding: 25px 12px 18px; } .workspace { padding: 28px 24px 110px; } .topbar { padding: 0 24px; } .transferBar { left: 175px; padding: 15px 24px; } .transferBar progress { width: 90px; } .packGrid { grid-template-columns: repeat(auto-fill, minmax(270px,1fr)); } }
 @media (max-width: 650px) { .appShell { display: block; } .sidebar { position: sticky; z-index: 10; height: auto; padding: 10px 14px; border-right: 0; border-bottom: 1px solid #293a45; gap: 10px; } .brand { display: none; } nav { display: flex; gap: 6px; } .navItem { min-height: 38px; justify-content: center; font-size: 11px; gap: 7px; padding: 8px; } .navItem svg { width: 16px; } .sidebarFooter, .topbar { display: none; } .workspace { padding: 24px 17px 110px; } h1 { font-size: 25px; } .pageHeading { gap: 13px; } .pageHeading p { font-size: 11px; } .packGrid { grid-template-columns: 1fr; } .panel { padding: 20px; } .sectionHeading { align-items: flex-start; flex-direction: column; } .searchLabel { width: 100%; } .modRow summary { gap: 10px; grid-template-columns: minmax(0,1fr) 55px; } .modTarget { grid-column: 1 / -1; text-align: left !important; } .versionPair { gap: 18px; flex-wrap: wrap; } .versionPair strong { font-size: 13px; } .transferBar { left: 0; gap: 10px; padding: 14px; } .transferBar progress, .transferIcon { display: none; } .transferBar .textButton { font-size: 10px; } .updateToast { left: 15px; right: 15px; top: 70px; } .addDialog { padding: 22px; } }
 
 .gameHeading { display: flex; align-items: center; gap: 10px; margin: 28px 0 14px; font-size: 18px; }
@@ -214,7 +211,7 @@ img.landscape { object-fit:cover; object-position:50% 52%; }
 .coverTag svg { width:14px; height:14px; }
 .packBody { display:flex; flex-direction:column; padding:21px; flex:1; }
 .packTitleRow { margin-bottom:14px; }
-.packTitleRow h2, .discover h2 { font-size:20px; }
+.packTitleRow h2, .availablePack h2 { font-size:20px; }
 .packTitleRow p { font-size:12px; max-width:100%; }
 .packActions { margin-top:auto; padding-top:15px; border-top:1px solid var(--line); }
 .packActions button:is(.primary,.secondary), .lastChecked { font-size:12px; }
@@ -222,8 +219,22 @@ img.landscape { object-fit:cover; object-position:50% 52%; }
 .farmVersion,.packVersion { color:#b9c9d1; font-size:13px; }
 .paired section { display:flex; flex-direction:column; }
 .paired .packGrid { flex:1; }
-.discover .packBody { gap:13px; align-items:flex-start; }
-.discover button { margin-top:auto; }
+.availablePack .packBody { gap:12px; }
+.availablePack .packBody p { line-height:1.6; margin:0 0 12px; color:#a7bac5; }
+.availablePack .packActions span { color:#a7bac5; font-size:12px; }
+.libraryQueue { display:grid; gap:12px; margin-bottom:24px; min-width:0; }
+.libraryQueue .panel { margin:0; min-width:0; overflow-wrap:anywhere; }
+.libraryQueue .activeOperation { border-color:#29655b; }
+.libraryQueue progress { display:block; width:100%; margin-top:14px; }
+.libraryQueue .dataLine > div { min-width:0; }
+.installation h3 { margin-top:18px; }
+.installation .textButton { margin-left:auto; }
+.installation .actions, .filters, .updateStrip, .packActions, .pageHeading { flex-wrap:wrap; }
+@media(max-width:760px) {
+ .quickSearch, .quickSearch input { width:100%; }
+ .installation .textButton { margin-left:0; }
+ .segments { flex-wrap:wrap; }
+}
 .compact .packGrid { grid-template-columns:repeat(auto-fill,minmax(min(100%,268px),1fr)); gap:14px; }
 .compact .paired .packGrid { grid-template-columns:1fr; }
 .compact .packCover { height:110px; }
@@ -269,9 +280,6 @@ progress { accent-color:var(--accent); }
 @media(max-width:650px) { .gameChoices {grid-template-columns:1fr;} .detailBanner > div {max-width:90%;} }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation:none!important; transition:none!important; } }
 
-.welcome { margin-top:24px; overflow:hidden; padding:0 0 34px; border-style:solid; }
-.welcomeArt { width:100%; display:grid; grid-template-columns:1fr 1fr; margin-bottom:14px; }
-.welcomeArt svg { min-width:0; height:clamp(128px,16vw,230px); }
 .dataLine summary { color:var(--accent); cursor:pointer; }
 .dataLine details { max-height:200px; overflow:auto; }
 .dataLine code, .dataLine p { overflow-wrap:anywhere; }

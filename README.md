@@ -18,7 +18,7 @@ The release includes checksums for each platform. See [verification and signing]
 
 ## Add a pack
 
-Open **My packs → Add pack**, then choose the game. **Discover** also lets you start from a pack. Close the game before changing files. Downloads require an internet connection.
+Open **Library → Add pack**, then choose the game. You can also select **Add to library** directly on an available pack. Close the game before changing files. Downloads require an internet connection.
 
 | Game | Install new pack | Use existing installation |
 | --- | --- | --- |
@@ -43,8 +43,8 @@ Manager enables OhoDavi and disables its built-in Penny option so the separate p
 
 ## Update, repair and recover
 
-- **My packs** groups installations by game. Use the filters and search box to narrow the library. Open **Details** to see installed versions, managed mods, changes, update history, backups and pack settings.
-- **Review all updates** prepares a queue for the visible packs with updates. Review the files in **Downloads**, remove any pack you want to skip, then choose **Apply updates**. Manager processes one pack at a time. Stopping the queue lets the current operation finish.
+- **Library** groups packs by game. Each available pack becomes an installation card once added. Use the filters and search box to narrow the library. Under **Details**, use **Overview** for versions, pending changes and folder controls. **Mods**, **Update history** and **Backups** each have their own view.
+- **Review all updates** prepares a queue for the visible packs with updates. Review the files at the top of **Library**, remove any pack you want to skip, then choose **Apply updates**. Manager processes one pack at a time. Stopping the queue lets the current operation finish.
 - If the files or release change after review, check again. For damaged installations, use **Repair pack** for TFG or **Check or repair** for Stardew Valley. **Activity** records results, errors and available backup locations.
 - Before experimenting, close the game and create a snapshot under **Details → Backups**. Restoring replaces Minecraft’s `mods` and `config` folders or Stardew Valley’s `Mods` folder. Manager verifies the snapshot and saves a safety copy first. Minecraft snapshots require a matching TFG base.
 

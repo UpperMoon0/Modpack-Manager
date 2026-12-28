@@ -1,6 +1,6 @@
 # Update Modpack Manager
 
-Updating Manager changes the desktop app. Use **My packs** to update game files separately.
+Updating Manager changes the desktop app. Use **Library** to update game files separately.
 
 ## In-app updates
 
@@ -14,6 +14,6 @@ Older installations can use a different signing key and feed. If the app reports
 2. Find the matching tag on [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases). Check the tag against the feed even if GitHub highlights a different release as **Latest**.
 3. Download the same installer type you used previously. [Verify its checksum](../CODE_SIGNING.md) before opening it.
 4. Close Manager and your games. Install over the existing application, or replace the AppImage in its current folder. Cancel any prompt to remove user data.
-5. Reopen Manager. Confirm the version in **Settings**, check the paths in **My packs**, and check for app updates again.
+5. Reopen Manager. Confirm the version in **Settings**, check the paths in **Library**, and check for app updates again.
 
 If a signature or checksum fails, stop. Download a fresh copy from the matching official release. Keep your backups and report persistent failures with the platform, installer filename and error text.
