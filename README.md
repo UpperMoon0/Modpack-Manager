@@ -41,8 +41,6 @@ Choose the folder containing `Stardew Valley.dll`. Manager checks the game and S
 
 Manager enables OhoDavi and disables its built-in Penny option so the separate portrait override can load. Use **Play** to start SMAPI. Windows users can copy the Steam launch option shown after setup. Manager leaves Steam settings unchanged. On Linux, setup supports the native Steam launcher. For an unrecognized custom launcher, install SMAPI with its official installer first.
 
-To switch Penny's winter portrait, launch through SMAPI once and close the game. In `Mods/[CP] Penny Modified/config.json`, set `"Penny_Winter_Style": "Alter"` for the alternate portrait or `"Penny_Winter_Style": "Normal"` for the default. Restart the game to see the change.
-
 ## Update, repair and recover
 
 - **My packs** groups installations by game. Use the filters and search box to narrow the library. Open **Details** to see installed versions, managed mods, changes, update history, backups and pack settings.
