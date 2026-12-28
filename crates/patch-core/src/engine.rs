@@ -17,7 +17,7 @@ use zip::ZipArchive;
 
 pub type ProgressCallback = Arc<dyn Fn(PatchProgress) + Send + Sync>;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanItem {
     pub kind: String,
@@ -25,7 +25,7 @@ pub struct PlanItem {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PatchPlan {
     pub manifest_id: String,
@@ -331,7 +331,19 @@ pub async fn apply_manifest(
     target: Target,
     progress: Option<ProgressCallback>,
 ) -> Result<ApplyResult> {
-    apply_manifest_inner(manifest, manifest_source, root, target, progress, false).await
+    apply_manifest_inner(manifest, manifest_source, root, target, progress, false, None).await
+}
+
+/// Validate the reviewed plan under the installation lock before changing files.
+pub async fn apply_reviewed_manifest(
+    manifest: &PatchManifest,
+    manifest_source: &str,
+    root: &Path,
+    target: Target,
+    progress: Option<ProgressCallback>,
+    reviewed: &PatchPlan,
+) -> Result<ApplyResult> {
+    apply_manifest_inner(manifest, manifest_source, root, target, progress, false, Some(reviewed)).await
 }
 
 // Only the fresh installer calls this on its private, empty staging directory.
@@ -344,7 +356,7 @@ pub(crate) async fn apply_fresh_manifest(
     if fs::read_dir(root)?.next().is_some() {
         bail!("fresh staging directory must be empty");
     }
-    apply_manifest_inner(manifest, manifest_source, root, Target::Client, progress, true).await
+    apply_manifest_inner(manifest, manifest_source, root, Target::Client, progress, true, None).await
 }
 
 async fn apply_manifest_inner(
@@ -354,6 +366,7 @@ async fn apply_manifest_inner(
     target: Target,
     progress: Option<ProgressCallback>,
     fresh: bool,
+    reviewed: Option<&PatchPlan>,
 ) -> Result<ApplyResult> {
     validate_manifest(manifest)?;
     if !fresh {
@@ -379,6 +392,17 @@ async fn apply_manifest_inner(
         .with_context(|| format!("failed to open {}", lock_path.display()))?;
     lock.try_lock_exclusive()
         .context("another patch operation is already running for this installation")?;
+
+    let verify_review = || -> Result<()> {
+        if let Some(expected) = reviewed {
+            let current = plan_manifest(manifest, root, target)?;
+            if &current != expected {
+                bail!("Minecraft files changed since review. Review the update again.");
+            }
+        }
+        Ok(())
+    };
+    verify_review()?;
 
     let selected: Vec<&Operation> = manifest
         .operations
@@ -449,6 +473,10 @@ async fn apply_manifest_inner(
         );
     }
 
+    // Downloads can outlive the reviewed local files. Recheck before the first write.
+    if artifact_total > 0 {
+        verify_review()?;
+    }
     let backup_dir = manager_dir.join("backups").join(format!(
         "{}-{}",
         Utc::now().format("%Y%m%dT%H%M%S%.3fZ"),
@@ -821,7 +849,11 @@ fn resolve_matches(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
 
     let mut matches = Vec::new();
 
-    for entry in WalkDir::new(root).follow_links(false) {
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| e.depth() != 1 || e.file_name() != ".modpack-manager")
+    {
         let entry = entry?;
         let path = entry.path();
         if path == root {
@@ -848,7 +880,7 @@ fn resolve_matches(root: &Path, pattern: &str) -> Result<Vec<PathBuf>> {
         }
     }
 
-    matches.sort_by_key(|path| path.components().count());
+    matches.sort_by(|a, b| a.components().count().cmp(&b.components().count()).then_with(|| a.cmp(b)));
     let mut minimal = Vec::<PathBuf>::new();
 
     for path in matches {

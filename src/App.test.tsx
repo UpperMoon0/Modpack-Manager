@@ -128,7 +128,7 @@ describe("Manager navigation", () => {
   const cards=screen.getAllByRole("article"),button=within(cards[1]).getByRole("button",{name:"Update pack"});
   expect(within(cards[1]).getByText(`Update to ${version}. Close Minecraft first.`)).toBeTruthy();
   fireEvent.click(button);fireEvent.click(button);
-  expect(mocks.apply).toHaveBeenCalledTimes(1);expect(mocks.apply).toHaveBeenCalledWith(two,version);
+  expect(mocks.apply).toHaveBeenCalledTimes(1);expect(mocks.apply).toHaveBeenCalledWith(two,version,expect.objectContaining({items:expect.any(Array)}));
   expect((within(cards[0]).getByRole("button",{name:"Update pack"}) as HTMLButtonElement).disabled).toBe(true);
   await act(async()=>mocks.progress?.({payload:{phase:"downloading",message:"Downloading mods",current:1,total:3}}));
   expect(screen.getByText("Downloading mods")).toBeTruthy();
@@ -146,7 +146,7 @@ describe("Manager navigation", () => {
   mocks.plan.mockImplementation(async()=>{const result=plan(root,version,1);result.plan.alreadyApplied=true;return result;});
   mocks.apply.mockReturnValue(deferred().promise);
   render(<App />);fireEvent.click(await screen.findByRole("button",{name:"Repair pack"}));
-  expect(mocks.apply).toHaveBeenCalledWith(root,version);
+  expect(mocks.apply).toHaveBeenCalledWith(root,version,expect.objectContaining({items:expect.any(Array)}));
  });
  it("disables the card update while its checked plan is being refreshed", async () => {
   vi.useFakeTimers();
@@ -177,7 +177,7 @@ describe("Manager navigation", () => {
   const pending=deferred<{state:ReturnType<typeof state>;backupPath:string;changedPaths:number}>();
   localStorage.setItem(ROOT_KEY,"/packs/one/.minecraft");mocks.plan.mockImplementation(async root=>plan(root,"0.13.12-nstut.2",1));mocks.apply.mockReturnValue(pending.promise);
   render(<App />);await screen.findByText("Update available");fireEvent.click(screen.getByRole("button",{name:"Details →"}));fireEvent.click(screen.getByRole("button",{name:"Update pack"}));
-  expect(mocks.apply).toHaveBeenCalledWith("/packs/one/.minecraft","0.13.12-nstut.2");
+  expect(mocks.apply).toHaveBeenCalledWith("/packs/one/.minecraft","0.13.12-nstut.2",expect.objectContaining({items:expect.any(Array)}));
   await act(async()=>mocks.progress?.({payload:{phase:"downloading",message:"Downloading mods",current:3,total:10}}));
   fireEvent.click(screen.getByRole("button",{name:"Settings"}));expect(screen.getByText("Downloading mods")).toBeTruthy();
   fireEvent.click(screen.getByRole("button",{name:"Activity"}));expect(screen.getAllByText("Downloading mods").length).toBe(2);
@@ -193,7 +193,7 @@ describe("Manager navigation", () => {
   render(<App />);await screen.findByText("Update available");fireEvent.click(within(screen.getAllByRole("article")[1]).getByRole("button",{name:"Details →"}));
   await act(async()=>first.resolve(plan(one,"0.13.12-nstut.1")));
   expect(screen.getByText("0.13.12-nstut.3")).toBeTruthy();fireEvent.click(screen.getByRole("button",{name:"Update pack"}));
-  await waitFor(()=>expect(mocks.apply).toHaveBeenCalledWith(two,"0.13.12-nstut.3"));
+  await waitFor(()=>expect(mocks.apply).toHaveBeenCalledWith(two,"0.13.12-nstut.3",expect.objectContaining({items:expect.any(Array)})));
   expect(JSON.parse(localStorage.getItem(PACKS_KEY)!).map((p:{root:string})=>p.root)).toEqual([one,two]);
  });
  it("ignores an older response when a newer check already finished", async()=>{
@@ -406,6 +406,25 @@ describe("Multi-game library",()=>{
   cleanup();render(<App/>);
   expect(document.querySelector(".appShell.compact")).toBeTruthy();
  });
+ it("keeps Stardew details open when a background Minecraft install finishes",async()=>{
+  const pending=deferred<{version:string;minecraftRoot:string;instancePath:string;archivePath:string}>();
+  mocks.installPlan.mockResolvedValue({version:"2",destination:"/new/TFG",artifactCount:2,minecraftVersion:"1.20.1",forgeVersion:"47"});
+  mocks.install.mockReturnValue(pending.promise);
+  render(<App/>);
+  fireEvent.click(screen.getByRole("button",{name:"Add pack"}));
+  const dialog=within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button",{name:/Minecraft/}));
+  fireEvent.click(dialog.getByRole("button",{name:/Install new/}));
+  fireEvent.change(dialog.getByRole("textbox",{name:"Parent folder"}),{target:{value:"/new"}});
+  fireEvent.click(dialog.getByText("Continue"));
+  fireEvent.click(await dialog.findByText("Install pack"));
+  fireEvent.click(dialog.getByText("Continue in background"));
+  fireEvent.click(within(screen.getByRole("region",{name:"Stardew Valley"})).getByText("Details →"));
+  fireEvent.click(screen.getByRole("tab",{name:"Mods"}));
+  await act(async()=>pending.resolve({version:"2",minecraftRoot:"/new/TFG/.minecraft",instancePath:"/new/TFG",archivePath:"/new/TFG/TFG.zip"}));
+  expect(screen.getByRole("tab",{name:"Mods",selected:true})).toBeTruthy();
+  expect(screen.getByText("Simple Logistics")).toBeTruthy();
+ });
  it("queues both games, waits for approval and serializes writes with reviewed fingerprints",async()=>{
   const hold=deferred<{state:ReturnType<typeof state>,changedPaths:number}>();
   let upgraded=false;
@@ -419,7 +438,7 @@ describe("Multi-game library",()=>{
   const apply=await screen.findByText("Apply updates");
   expect(mocks.apply).not.toHaveBeenCalled();
   fireEvent.click(apply);
-  expect(mocks.apply).toHaveBeenCalledWith(root,"2");
+  expect(mocks.apply).toHaveBeenCalledWith(root,"2",plan(root,"2",1).plan);
   expect(mocks.invoke.mock.calls.filter(([cmd])=>cmd==="stardew_pack")).toHaveLength(1);
   upgraded=true;
   await act(async()=>hold.resolve({state:state("2"),changedPaths:1}));
@@ -442,6 +461,7 @@ describe("Multi-game library",()=>{
   fireEvent.click(screen.getByText("Confirm restore"));
   await screen.findByText(/Snapshot restored/);
   expect(mocks.invoke).toHaveBeenCalledWith("change_snapshot",{root:farm.root,game:"stardew",restore:"123"});
+  expect(screen.getByText("Play").hasAttribute("disabled")).toBe(false);
   expect(JSON.parse(localStorage.getItem("modpack-manager.stardew")!)[0].version).toBeNull();
  });
 });

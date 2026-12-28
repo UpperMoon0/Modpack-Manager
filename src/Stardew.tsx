@@ -88,8 +88,8 @@ export function StardewGroup({ farms, disabled, details, manage, remove, openFol
               <button disabled={disabled} onClick={() => remove(farm)}>Remove from library</button></div>
           </details>
         </div>
-        <p className="farmVersion">Simple Logistics {farm.logistics ?? "not installed"}</p>
-        <small className="lastChecked">{farm.version ? "Last verified " + farm.version : "Linked folder · Changes needed"} · {stable === undefined ? "Checking…" : !stable ? "Check unavailable" : !farm.version ? "Latest " + stable : stable === farm.version ? "Matches latest release" : "Available " + stable}</small>
+        <p className="farmVersion">Simple Logistics {farm.logistics ?? (farm.components ? "not installed" : "· Check required")}</p>
+        <small className="lastChecked">{farm.version ? "Last verified " + farm.version : farm.components ? "Linked folder · Changes needed" : "Check required"} · {stable === undefined ? "Checking…" : !stable ? "Check unavailable" : !farm.version ? "Latest " + stable : stable === farm.version ? "Matches latest release" : "Available " + stable}</small>
         <div className="packActions"><button className={!farm.version || (stable && stable !== farm.version) ? "primary" : "secondary"} disabled={disabled} onClick={() => manage(farm)}>{!farm.version ? "Review changes" : stable && stable !== farm.version ? "Review update" : "Check or repair"}</button>
           <button className="textButton" onClick={() => details(farm)}>Details →</button></div>
       </div>

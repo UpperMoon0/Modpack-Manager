@@ -121,6 +121,7 @@ async fn apply_tfg_patch(
     app: AppHandle,
     root: String,
     expected_patch_version: String,
+    reviewed: PatchPlan,
 ) -> Result<ApplyResult, String> {
     let _guard = CommitGuard::acquire()?;
     let resolved = resolve_tfg_patch().await.map_err(format_error)?;
@@ -132,12 +133,13 @@ async fn apply_tfg_patch(
         ));
     }
 
-    apply_manifest(
+    patch_core::apply_reviewed_manifest(
         &resolved.manifest,
         TFG_SOURCE,
         &PathBuf::from(root),
         Target::Client,
         Some(progress_callback(app)),
+        &reviewed,
     )
     .await
     .map_err(format_error)

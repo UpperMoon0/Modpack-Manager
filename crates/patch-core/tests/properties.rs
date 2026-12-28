@@ -165,3 +165,23 @@ async fn refuses_symlinked_server_properties() {
     assert!(apply(&manifest(), &root).await.is_err());
     assert_eq!(fs::read_to_string(&path).unwrap(), "online-mode=true\n");
 }
+
+#[tokio::test]
+async fn same_version_drift_requires_a_new_review() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("server.properties");
+    fs::write(&path, "online-mode=false\n").unwrap();
+    let manifest = manifest();
+    let review = plan_manifest(&manifest, root.path(), Target::Server).unwrap();
+    fs::write(&path, "online-mode=true\n").unwrap();
+    let error = patch_core::apply_reviewed_manifest(
+        &manifest, "patch.json", root.path(), Target::Server, None, &review,
+    ).await.unwrap_err();
+    assert!(error.to_string().contains("Review the update again"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "online-mode=true\n");
+    let updated = plan_manifest(&manifest, root.path(), Target::Server).unwrap();
+    patch_core::apply_reviewed_manifest(
+        &manifest, "patch.json", root.path(), Target::Server, None, &updated,
+    ).await.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "online-mode=false\n");
+}

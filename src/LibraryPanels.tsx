@@ -4,7 +4,7 @@ import { gameIds, games, type Game } from "./games";
 import { Landscape } from "./Landscape";
 import { Icon } from "./Icon";
 import type { ActivityEntry } from "./library";
-import type { PatchProgress } from "./types";
+import type { PatchProgress, PatchPlan } from "./types";
 
 export const descriptions = {
  minecraft: "Build an industrial world from stone tools to automated factories in TerraFirmaGreg.",
@@ -33,7 +33,7 @@ export function Filters({game,onGame,search,onSearch}:{game:Game|"all";onGame:(g
   <label className="quickSearch"><Icon name="search"/><input aria-label="Search packs" type="search" placeholder="Search packs" value={search} onChange={e=>onSearch(e.target.value)}/></label>
  </div>;
 }
-export interface Job {game:Game;root:string;version:string;fingerprint?:string;count:number;notes?:string[]}
+export interface Job {game:Game;root:string;version:string;reviewed?:PatchPlan;fingerprint?:string;count:number;notes?:string[]}
 export function Progress({progress,started}:{progress:PatchProgress|null;started:number}){
  const [now,setNow]=useState(Date.now);
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return ()=>clearInterval(timer);},[]);
@@ -43,7 +43,7 @@ export function Progress({progress,started}:{progress:PatchProgress|null;started
  <p>{progress?.message || "Preparing files…"}{progress && progress.total>0 ? " · "+progress.current+" / "+progress.total : ""}
  {progress && rate>0 && progress.total>progress.current ? " · "+rate.toFixed(2)+" files/s · about "+Math.ceil((progress.total-progress.current)/rate)+"s left":""}</p></>;
 }
-export function Locations({existing,choose}:{existing:boolean;choose:(root:string)=>void}){
+export function Locations({existing,choose,disabled}:{existing:boolean;disabled:boolean;choose:(root:string)=>void}){
  const [paths,setPaths]=useState<string[]>([]);
  useEffect(()=>{
   let active=true;
@@ -55,7 +55,7 @@ export function Locations({existing,choose}:{existing:boolean;choose:(root:strin
   return ()=>{active=false;};
  },[existing]);
  return paths.length?<div className="locations"><small>{existing?"Detected instances":"Recommended Prism folder"}</small>
- {paths.map(path=><button key={path} className="textButton" onClick={()=>choose(path)}>{path}</button>)}</div>:null;
+ {paths.map(path=><button key={path} disabled={disabled} className="textButton" onClick={()=>choose(path)}>{path}</button>)}</div>:null;
 }
 interface Snapshot {id:string;created:string;bytes:number}
 interface BackupProps {

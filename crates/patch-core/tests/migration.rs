@@ -139,3 +139,22 @@ async fn damaged_core_still_requires_matching_installation_state_and_marker() {
     fs::write(root.path().join(".nstut-tfg-base-12"), b"wrong marker").unwrap();
     assert!(plan_manifest(&m, root.path(), Target::Client).is_err());
 }
+
+#[tokio::test]
+async fn drift_during_download_stops_before_commit() {
+    let (root, _source, manifest) = fixture(false);
+    let plan = plan_manifest(&manifest, root.path(), Target::Server).unwrap();
+    let old = root.path().join("mods/old-core.jar");
+    let changed = old.clone();
+    let callback: patch_core::ProgressCallback = std::sync::Arc::new(move |event| {
+        if event.message.starts_with("Verified ") {
+            fs::write(&changed, b"changed externally").unwrap();
+        }
+    });
+    let result = patch_core::apply_reviewed_manifest(
+        &manifest, "migration.json", root.path(), Target::Server, Some(callback), &plan,
+    ).await;
+    assert!(result.is_err());
+    assert_eq!(fs::read(old).unwrap(), b"changed externally");
+    assert!(!root.path().join("mods/new-core.jar").exists());
+}

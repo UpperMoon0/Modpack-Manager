@@ -300,20 +300,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     } else {
         // Don't mix files from the pinned installer into a newer runtime.
         checked_smapi_launcher(root, LAUNCHER)?;
-        for name in [
-            "StardewModdingAPI.deps.json",
-            "StardewModdingAPI.runtimeconfig.json",
-            "smapi-internal/SMAPI.Toolkit.dll",
-            "smapi-internal/Mono.Cecil.dll",
-            "smapi-internal/0Harmony.dll",
-            "smapi-internal/config.json",
-        ] {
-            let path = checked(root, Path::new(name))?;
-            ensure!(
-                path.is_file() && path.metadata()?.len() > 0,
-                "Repair your newer SMAPI installation first. Missing or empty {name}"
-            );
-        }
+        require_runtime_files(root)?;
     }
     let mods = checked(root, Path::new("Mods"))?;
     if mods.exists() {
@@ -473,12 +460,31 @@ fn checked_smapi_launcher(root: &Path, launcher: &str) -> Result<PathBuf> {
     Ok(wrapper)
 }
 
+fn require_runtime_files(root: &Path) -> Result<()> {
+    for name in [
+        "StardewModdingAPI.deps.json",
+        "StardewModdingAPI.runtimeconfig.json",
+        "smapi-internal/SMAPI.Toolkit.dll",
+        "smapi-internal/Mono.Cecil.dll",
+        "smapi-internal/0Harmony.dll",
+        "smapi-internal/config.json",
+    ] {
+        let path = checked(root, Path::new(name))?;
+        ensure!(
+            path.is_file() && path.metadata()?.len() > 0,
+            "Repair your SMAPI installation first. Missing or empty {name}"
+        );
+    }
+    Ok(())
+}
+
 pub fn launcher_path(root: &Path) -> Result<PathBuf> {
     validate(root)?;
     ensure!(
         platform::loader_version(root)?.is_some(),
         "Install SMAPI before playing"
     );
+    require_runtime_files(root)?;
     checked_smapi_launcher(root, LAUNCHER)
 }
 

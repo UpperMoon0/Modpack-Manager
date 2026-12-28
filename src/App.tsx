@@ -14,7 +14,7 @@ import { APP_UPDATE_INTERVAL_MS, ROOT_KEY } from "./channel";
 import { shouldNotifyAppUpdate } from "./appUpdate";
 import { Icon } from "./Icon";
 import { ACTIVITY_KEY, PACKS_KEY, readActivity, readLibrary, rememberPack, rootKey, type ActivityEntry } from "./library";
-import type { FreshInstallPlan, FreshInstallResult, PatchProgress, PatchState, TfgPlanResponse } from "./types";
+import type { FreshInstallPlan, FreshInstallResult, PatchProgress, PatchState, PatchPlan, TfgPlanResponse } from "./types";
 
 type Page = "discover" | "downloads" | "packs" | "activity" | "settings" | "details";
 type Tab = "changes" | "backups" | "settings" | "overview" | "mods" | "history";
@@ -36,8 +36,14 @@ export default function App() {
  const [farmRoot, setFarmRoot] = useState<string>();
  const detailFarm = farms.find(f => f.root === farmRoot);
  const [selectedFarm, setSelectedFarm] = useState<Farm>();
+ function recordCommittedFarms(next: Farm[]) {
+  setFarms(next);
+  try { storeFarms(next); setLibraryWarning(false); }
+  catch { setLibraryWarning(true); }
+ }
  function updateFarms(next: Farm[]) {
   storeFarms(next);
+  setLibraryWarning(false);
   setFarms(next);
  }
  const [packs, setPacks] = useState(() => readLibrary(localStorage));
@@ -61,6 +67,7 @@ export default function App() {
  const [views, setViews] = useState<Record<string, PackView>>({});
  const [loading, setLoading] = useState<string[]>([]);
  const [activity, setActivity] = useState(() => readActivity(localStorage));
+ const [libraryWarning,setLibraryWarning]=useState(false);
  const [error, setError] = useState("");
  const [progress, setProgress] = useState<PatchProgress | null>(null);
  const [operation, setOperation] = useState<{ root: string; title: string; game: Game; started:number } | null>(null);
@@ -183,18 +190,18 @@ export default function App() {
   return true;
  }
  function finishOperation() { operationRef.current = null; setOperation(null); setProgress(null); }
- async function apply(root: string, expectedVersion: string) {
-  if (loading.includes(rootKey(root))) return;
+ async function apply(root: string, expectedVersion: string, reviewed: PatchPlan) {
+  if (batch==="idle" && loading.includes(rootKey(root))) return;
   if (!beginOperation(root, "Updating TFG")) return;
   try {
-   const result = await tfgApi.apply(root, expectedVersion);
+   const result = await tfgApi.apply(root, expectedVersion, reviewed);
    remember(root, result.state);
    if(batch==="idle")setToast("TerraFirmaGreg updated");
    // The completed plan describes the old files. Only a fresh check can offer
    // another update or repair, or confirm that the installation is current.
    setViews((previous) => ({ ...previous, [rootKey(root)]: { state: result.state, verifying: true } }));
    log(root, `Updated to ${result.state.manifestVersion}`, "success",
-    [`${result.changedPaths} files changed.`,...(views[rootKey(root)]?.data?.plan.items.map(item=>item.path)??[])].join("\n"),result.backupPath);
+    [`${result.changedPaths} files changed.`,...(reviewed.items.map(item=>item.path))].join("\n"),result.backupPath);
    return true;
   } catch (cause) {
    const message = errorMessage(cause);
@@ -247,10 +254,9 @@ export default function App() {
   setStep("installing"); setWizardError("");
   try {
    const result = await tfgApi.install(installPlan.destination, installPlan.version);
-   clearSearch();setInstalled(result); setStep("finish"); completedRoot = result.minecraftRoot;
+   setInstalled(result); setStep("finish"); completedRoot = result.minecraftRoot;
    const state = await tfgApi.state(result.minecraftRoot).catch(() => null);
    remember(result.minecraftRoot, state);
-   selectPack(result.minecraftRoot);
    log(result.minecraftRoot, `Installed TFG ${result.version}`, "success",
     `Import ${result.archivePath} through Prism Launcher → Add Instance → Import. After importing, add the playable instance's game folder to Manager.`, null);
   } catch (cause) {
@@ -362,7 +368,7 @@ export default function App() {
     if(job.game==="minecraft"){
      const {patchVersion,plan}=await tfgApi.plan(job.root);
      if(patchVersion!==job.version || plan.alreadyApplied || !plan.items.length)throw new Error("Minecraft files or release changed. Check for updates again.");
-     plans.push({...job,count:plan.items.length,notes:[...plan.warnings,...plan.items.map(item=>item.path+" · "+item.detail)]});continue;
+     plans.push({...job,reviewed:plan,count:plan.items.length,notes:[...plan.warnings,...plan.items.map(item=>item.path+" · "+item.detail)]});continue;
     }
     const review=await invoke<Review>("stardew_pack",{root:job.root,expected:null});
     if(review.version!==job.version || !review.fingerprint)throw new Error("Release changed. Check this pack again.");
@@ -375,12 +381,13 @@ export default function App() {
   if(batch!=="review" || operationRef.current || appInstallingRef.current)return;
   setBatch("running");setStopAfter(false);stop.current=false;
   let completed=0;
+  let currentFarms=farms;
   try {
    for(const job of jobs){
     if(stop.current)break;
     const {root,game,version}=job;
     if(game==="minecraft"){
-     if(!await apply(root,version))break;
+     if(!job.reviewed || !await apply(root,version,job.reviewed))break;
     }else{
      if(!job.fingerprint || !beginOperation(root,"Updating Portraits & Logistics",game))break;
      try{
@@ -389,9 +396,9 @@ export default function App() {
       if(!logistics)throw new Error("Missing Simple Logistics metadata.");
       const updated={root,version:data.version,launcher:data.launcher,logistics:logistics.target,
        components:data.components.map(c=>({name:c.name,version:c.target==="Keep"?c.installed:c.target}))};
-      const next=readFarms().map(f=>rootKey(f.root)===rootKey(root)?updated:f);
+      currentFarms=currentFarms.map(f=>rootKey(f.root)===rootKey(root)?updated:f);
       log(root,"Updated Portraits & Logistics","success",data.changes+" files changed.",data.backup,game);
-      updateFarms(next);
+      recordCommittedFarms(currentFarms);
      }catch(e){log(root,"Stardew update failed","error",errorMessage(e),null,game);setError(errorMessage(e));break;}
      finally{finishOperation();}
     }
@@ -406,7 +413,7 @@ export default function App() {
   try{
    const path=await invoke<string>("change_snapshot",{game:detailId,root:detailRoot,restore:id});
    log(detailRoot,id?"Restored snapshot":"Created snapshot","success",id?"Safety copy saved.":"Verified snapshot.",path,detailId);
-   if(id && detailFarm)updateFarms(farms.map(f=>f===detailFarm?{...f,version:null,logistics:null,components:undefined}:f));
+   if(id && detailFarm)recordCommittedFarms(farms.map(f=>f===detailFarm?{...f,version:null,logistics:null,components:undefined}:f));
    setToast(id?"Snapshot restored. Check the pack before playing.":"Snapshot created");
   }catch(e){setError(errorMessage(e));throw e;}
   finally{finishOperation();if(id && !detailFarm)await refreshPack(detailRoot,true);}
@@ -450,10 +457,10 @@ export default function App() {
  </>;
  const banner=<div className="detailBanner"><Landscape game={detailId}/><div>
   <small>{detailGame.name} · NsTut edition</small><p>{descriptions[detailId]}</p>
-  <button className="primary" disabled={busy || (!!detailFarm && !detailFarm.version)} onClick={()=>setConfirmLaunch(true)}><Icon name="play"/>Play</button>
+  <button className="primary" disabled={busy} onClick={()=>setConfirmLaunch(true)}><Icon name="play"/>Play</button>
  </div></div>;
  const launchPrompt=confirmLaunch && <div className="panel confirmBox"><strong>Launch with {detailFarm?"SMAPI":"Prism Launcher"}?</strong>
-  <p>Only launch a game and mods you trust.</p><code>{detailFarm?.launcher ?? detailRoot}</code>
+  <p>Only launch a game and mods you trust.</p><code>{detailRoot}</code>
   <div className="actions"><button className="secondary" onClick={()=>setConfirmLaunch(false)}>Cancel</button>
   <button className="primary" disabled={busy} onClick={()=>void play()}>Launch game</button></div></div>;
  return <div className={"appShell"+(compact?" compact":"")}>
@@ -471,6 +478,7 @@ export default function App() {
   <div className="mainArea">
    <header className="topbar"><span>{title}</span><span className="topbarNote"><span className="statusDot"/> Stable channel</span></header>
    <main className="workspace">
+    {libraryWarning && <div className="notice error" role="alert">Changes on disk succeeded but the library could not be saved. Check the affected folders after reopening Manager.</div>}
     {error && <div className="notice error" role="alert"><span>{error}</span><button className="iconButton" aria-label="Dismiss message" onClick={() => setError("")}><Icon name="close" /></button></div>}
     {page==="discover" && <Discover choose={chooseGame} busy={busy}/>}
     {page==="downloads" && <><div className="pageHeading"><div><h1>Downloads</h1><p>Manager processes one installation at a time.</p></div></div>
@@ -513,7 +521,7 @@ export default function App() {
          <small className="lastChecked">{next?.checkedAt ? "Checked " + dateLabel(next.checkedAt) : ""}</small>
          {ready && <p className="cardUpdateHint">{ready.plan.alreadyApplied ? "Repair" : "Update to"} {ready.patchVersion}. Close Minecraft first.</p>}
          <div className="packActions">{ready
-          ? <button className="primary" disabled={busy || checking} onClick={() => void apply(pack.root, ready.patchVersion)}><Icon name="download" />{ready.plan.alreadyApplied ? "Repair pack" : "Update pack"}</button>
+          ? <button className="primary" disabled={busy || checking} onClick={() => void apply(pack.root, ready.patchVersion, ready.plan)}><Icon name="download" />{ready.plan.alreadyApplied ? "Repair pack" : "Update pack"}</button>
           : <button className="secondary" disabled={busy || checking} onClick={() => void refreshPack(pack.root, false)}>Check for updates</button>}
           <button className="textButton" onClick={() => selectPack(pack.root, true)}>Details →</button></div>
         </div>
@@ -542,7 +550,7 @@ export default function App() {
       </div>}
       {tab === "mods" && <div className="panel"><div className="sectionHeading"><div><h2>Managed mods</h2><p>Versions recorded at the last check.</p></div>
        <input aria-label="Search mods" placeholder="Search mods…" value={query} onChange={event => setQuery(event.target.value)} /></div>
-       <ul className="farmReview">{farmMods.map(mod => <li key={mod.name}><span>{mod.name}</span><span>{mod.version ?? "Missing"}</span></li>)}</ul>
+       <ul className="farmReview">{farmMods.map(mod => <li key={mod.name}><span>{mod.name}</span><span>{mod.version ?? (detailFarm.components ? "Missing" : "Check required")}</span></li>)}</ul>
        {!farmMods.length && <p>No mods match your search.</p>}
        {!detailFarm.components && <p>Check or repair this pack to record all component versions.</p>}</div>}
       {tab === "history" && <div className="panel"><h2>Update history</h2>{historyList(activity.filter(entry => activityGame(entry) === "stardew" && rootKey(entry.root) === rootKey(detailFarm.root)))}</div>}
@@ -558,7 +566,7 @@ export default function App() {
       {tab === "overview" && <div className="detailStack">
        <div className="panel updatePanel"><div className="sectionHeading"><h2>{view?.verifying ? "Verifying installation…" : tfg?.plan.items.length ? (tfg.plan.alreadyApplied ? "Repair this installation" : "An update is ready") : "Pack updates"}</h2><button className="secondary" disabled={busy || loading.includes(rootKey(selectedRoot))} onClick={() => void refreshPack(selectedRoot, false)}>Check for updates</button></div>
         <div className="versionPair"><div><small>Installed version</small><strong>{selectedPack.version ?? "Not recorded yet"}</strong></div><span>→</span><div><small>Latest version</small><strong>{tfg?.patchVersion ?? (view?.error ? "Check unavailable" : "Checking…")}</strong></div></div>
-        {view?.error ? <div className="notice error">{view.error}</div> : view?.verifying ? <p role="status">The update finished. Checking installed files before showing available changes.</p> : tfg && (!tfg.plan.items.length ? <p className="upToDate"><Icon name="check" />Your pack is up to date.</p> : <><p>{tfg.plan.items.length} changes are ready. Close Minecraft before updating.</p><button className="primary" disabled={busy || loading.includes(rootKey(selectedRoot))} onClick={() => void apply(selectedRoot, tfg.patchVersion)}><Icon name="download" />{tfg.plan.alreadyApplied ? "Repair pack" : "Update pack"}</button></>)}
+        {view?.error ? <div className="notice error">{view.error}</div> : view?.verifying ? <p role="status">The update finished. Checking installed files before showing available changes.</p> : tfg && (!tfg.plan.items.length ? <p className="upToDate"><Icon name="check" />Your pack is up to date.</p> : <><p>{tfg.plan.items.length} changes are ready. Close Minecraft before updating.</p><button className="primary" disabled={busy || loading.includes(rootKey(selectedRoot))} onClick={() => void apply(selectedRoot, tfg.patchVersion, tfg.plan)}><Icon name="download" />{tfg.plan.alreadyApplied ? "Repair pack" : "Update pack"}</button></>)}
         {tfg?.plan.warnings.map((warning) => <div className="notice warning" key={warning}>{warning}</div>)}
         {Boolean(tfg?.plan.items.length) && <details className="updateDetails"><summary>View update details</summary><div className="operations">{tfg?.plan.items.map((item, index) => <div key={index}><strong>{item.kind === "migratePack" ? "Upgrade base pack" : item.kind}</strong><code>{item.path}</code><p>{item.detail}</p></div>)}</div></details>}
        </div>
@@ -615,7 +623,7 @@ export default function App() {
      }}
      back={() => selectedFarm ? setWizardOpen(false) : setStep("actions")}
      close={() => {setWizardOpen(false); clearSearch(); setPage("packs");}} />}
-   {(step === "existing" || step === "location") && <><p>{step === "existing" ? "Choose the game folder containing mods and config inside your TFG instance." : "Choose a parent folder. We’ll create a new TerraFirmaGreg-NsTut folder inside it with the complete pack and a Prism Launcher import ZIP."}</p>{wizardOpen && !replaceRoot && <Locations existing={step==="existing"} choose={root=>{setFolder(root);setWizardError("");}}/>}<label>{step === "existing" ? "Game folder" : "Parent folder"}<div className="pathRow"><input autoFocus aria-label={step === "existing" ? "Game folder" : "Parent folder"} value={folder} disabled={validating} spellCheck={false} placeholder={step === "existing" ? "Your instance’s .minecraft or minecraft folder" : "Folder that will contain the new pack"} onChange={(event) => { setFolder(event.target.value); setWizardError(""); }} /><button className="secondary" disabled={validating} onClick={() => void browseFolder()}>Browse</button></div></label><div className="dialogActions"><button className="textButton" disabled={validating} onClick={() => { if (replaceRoot) setWizardOpen(false); else setStep("actions"); setWizardError(""); setReplaceRoot(undefined); setFolder(""); }}>Back</button><button className="primary" disabled={validating || busy || !folder.trim()} onClick={() => void validateFolder()}>{validating ? "Checking folder…" : step === "existing" ? "Add installation" : "Continue"}</button></div></>}
+   {(step === "existing" || step === "location") && <><p>{step === "existing" ? "Choose the game folder containing mods and config inside your TFG instance." : "Choose a parent folder. We’ll create a new TerraFirmaGreg-NsTut folder inside it with the complete pack and a Prism Launcher import ZIP."}</p>{wizardOpen && !replaceRoot && <Locations disabled={validating} existing={step==="existing"} choose={root=>{setFolder(root);setWizardError("");}}/>}<label>{step === "existing" ? "Game folder" : "Parent folder"}<div className="pathRow"><input autoFocus aria-label={step === "existing" ? "Game folder" : "Parent folder"} value={folder} disabled={validating} spellCheck={false} placeholder={step === "existing" ? "Your instance’s .minecraft or minecraft folder" : "Folder that will contain the new pack"} onChange={(event) => { setFolder(event.target.value); setWizardError(""); }} /><button className="secondary" disabled={validating} onClick={() => void browseFolder()}>Browse</button></div></label><div className="dialogActions"><button className="textButton" disabled={validating} onClick={() => { if (replaceRoot) setWizardOpen(false); else setStep("actions"); setWizardError(""); setReplaceRoot(undefined); setFolder(""); }}>Back</button><button className="primary" disabled={validating || busy || !folder.trim()} onClick={() => void validateFolder()}>{validating ? "Checking folder…" : step === "existing" ? "Add installation" : "Continue"}</button></div></>}
    {step === "review" && installPlan && <><div className="installSummary"><span className="choiceIcon"><Icon name="packs" /></span><div><strong>TerraFirmaGreg · NsTut</strong><p>{installPlan.version} · Minecraft {installPlan.minecraftVersion}</p></div></div><dl><dt>Install location</dt><dd><code>{installPlan.destination}</code></dd><dt>Download</dt><dd>{installPlan.artifactCount} artifacts{installPlan.freeBytes != null && " · "+bytes(installPlan.freeBytes)+" free"}</dd><dt>Play with</dt><dd>Prism Launcher · Forge {installPlan.forgeVersion}</dd></dl><p>All pack files will be downloaded and verified. Allow space for the pack and its import ZIP.</p><div className="dialogActions"><button className="textButton" disabled={busy} onClick={() => setStep("location")}>Back</button><button className="primary" disabled={busy} onClick={() => void freshInstall()}>Install pack</button></div></>}
    {step === "installing" && operation && <><Progress progress={progress} started={operation.started}/><p className="muted">You can keep using the Manager while this runs.</p><button className="secondary" onClick={() => setWizardOpen(false)}>Continue in background</button></>}
    {step === "finish" && installed && <><p>Import your pack in Prism Launcher: <strong>Add Instance → Import</strong>, then select:</p><code className="archivePath">{installed.archivePath}</code><p>After importing, connect the playable instance’s game folder here for future updates. You can also launch the prepared instance directly if you installed it in Prism’s instances folder.</p><div className="dialogActions"><button className="secondary" onClick={() => void openFolder(installed.instancePath)}>Open install folder</button><button className="primary" onClick={() => { setWizardOpen(false); selectPack(installed.minecraftRoot, true); }}>View pack</button></div></>}

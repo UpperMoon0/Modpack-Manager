@@ -93,10 +93,27 @@ fn base_identity(root: &Path, game: &str) -> Result<String> {
     for entry in fs::read_dir(checked(root, Path::new(".modpack-manager"))?)? {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
-        ensure!(
-            !(name.starts_with(PREFIX) && name.ends_with(".pending")),
-            "Finish the interrupted TFG migration before using snapshots"
-        );
+        if let Some(marker) = name
+            .strip_suffix(".pending")
+            .filter(|m| m.starts_with(PREFIX))
+        {
+            // A crash after committing the marker can leave the old journal behind.
+            let path = checked(root, Path::new(marker))?;
+            let committed = path.is_file()
+                && path.metadata()?.len() < 4096
+                && serde_json::from_slice::<serde_json::Value>(&fs::read(path)?).is_ok_and(
+                    |value| {
+                        value["baseRef"].as_str() == marker.strip_prefix(PREFIX)
+                            && value["upstreamCommit"].as_str().is_some_and(|sha| {
+                                sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                    },
+                );
+            ensure!(
+                committed,
+                "Finish the interrupted TFG migration before using snapshots"
+            );
+        }
     }
     let mut markers = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -275,6 +292,26 @@ fn replace_folders(root: &Path, game: &str, stage: &Path, old: &Path) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_migration_requires_a_completed_matching_marker() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        for dir in [".modpack-manager", "mods", "config"] {
+            fs::create_dir(root.join(dir))?;
+        }
+        fs::write(
+            root.join(".modpack-manager/.nstut-tfg-base-12.pending"),
+            "pending",
+        )?;
+        assert!(change(root, "minecraft", None).is_err());
+        let marker = root.join(".nstut-tfg-base-12");
+        for version in ["11", "12"] {
+            let payload = serde_json::json!({"baseRef":version,"upstreamCommit":"a".repeat(40)});
+            fs::write(&marker, serde_json::to_vec(&payload)?)?;
+            assert_eq!(change(root, "minecraft", None).is_ok(), version == "12");
+        }
+        Ok(())
+    }
     #[test]
     fn restore_preserves_saves_and_snapshots_current_files() -> Result<()> {
         let t = tempfile::tempdir()?;
