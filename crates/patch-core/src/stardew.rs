@@ -144,6 +144,10 @@ fn validate(root: &Path) -> Result<()> {
 }
 
 type Files = BTreeMap<PathBuf, Vec<u8>>;
+// Verified mod assets include full-size texture and audio files. Bound both
+// individual decompression and the aggregate retained in the install plan.
+const PRIVATE_ENTRY_MAX: u64 = 16 * 1024 * 1024;
+const PRIVATE_PAYLOAD_MAX: u64 = 128 * 1024 * 1024;
 impl Pack {
     fn mods(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.entries
@@ -156,6 +160,15 @@ fn private_files(
     archive: &[u8],
     expected: &str,
     entries: &[(String, String, String)],
+) -> Result<Files> {
+    private_files_with_budget(archive, expected, entries, PRIVATE_PAYLOAD_MAX)
+}
+
+fn private_files_with_budget(
+    archive: &[u8],
+    expected: &str,
+    entries: &[(String, String, String)],
+    mut remaining: u64,
 ) -> Result<Files> {
     let file = Cursor::new(archive);
     ensure!(archive.len() <= 64 * 1024 * 1024, "Unexpected pack size");
@@ -184,8 +197,9 @@ fn private_files(
                 && !name.contains([':', '\\']),
             "Unexpected local file"
         );
-        let bytes = read_entry(&mut zip, &name, 4000000)?;
+        let bytes = read_entry(&mut zip, &name, PRIVATE_ENTRY_MAX.min(remaining))?;
         ensure!(hash(&bytes) == sha, "Checksum mismatch for {name}");
+        remaining -= bytes.len() as u64;
         result.insert(rel.into(), bytes);
     }
     Ok(result)
@@ -653,6 +667,60 @@ mod tests {
         assert_eq!(
             private_files(&data, &hash(&index), &extras).unwrap()[Path::new(path)],
             b"test"
+        );
+    }
+
+    fn indexed_asset_archive(assets: &[(&str, &[u8])]) -> (Vec<u8>, String) {
+        let index = serde_json::to_vec(
+            &assets
+                .iter()
+                .map(|(name, bytes)| (*name, hash(bytes)))
+                .collect::<BTreeMap<_, _>>(),
+        )
+        .unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        zip.start_file("files.json", options).unwrap();
+        zip.write_all(&index).unwrap();
+        for (name, data) in assets {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        (zip.finish().unwrap().into_inner(), hash(&index))
+    }
+
+    #[test]
+    fn verified_large_texture_and_audio_are_supported() {
+        let texture = vec![42; 8_328_476];
+        let audio = vec![91; 4_343_033];
+        let assets = [
+            ("Mods/Example/assets/surface.png", texture.as_slice()),
+            ("Mods/Example/assets/music.ogg", audio.as_slice()),
+        ];
+        let (zip, digest) = indexed_asset_archive(&assets);
+        let mods = [("Example".into(), "Author.Mod".into(), "Example".into())];
+        let files = private_files(&zip, &digest, &mods).unwrap();
+        for (name, bytes) in assets {
+            assert_eq!(files[Path::new(name)], bytes);
+        }
+    }
+
+    #[test]
+    fn private_files_preserve_entry_and_aggregate_limits() {
+        let oversized = vec![0; PRIVATE_ENTRY_MAX as usize + 1];
+        let (zip, digest) = indexed_asset_archive(&[("Mods/Example/large", &oversized)]);
+        let mods = [("Example".into(), "Author.Mod".into(), "Example".into())];
+        assert!(private_files(&zip, &digest, &mods).is_err());
+
+        let (zip, digest) =
+            indexed_asset_archive(&[("Mods/Example/a", b"12345"), ("Mods/Example/b", b"67890")]);
+        assert!(private_files_with_budget(&zip, &digest, &mods, 9).is_err());
+        assert_eq!(
+            private_files_with_budget(&zip, &digest, &mods, 10)
+                .unwrap()
+                .len(),
+            2
         );
     }
 
