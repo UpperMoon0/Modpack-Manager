@@ -2,6 +2,10 @@
 
 See [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases) for the full release history and downloadable files. For current installation instructions, start with the [user guide](README.md).
 
+## 2.0.3
+
+- Install and repair Stardew packs containing larger verified textures and audio, with bounded extraction.
+
 ## 2.0.2
 
 - Review, install and repair additional Stardew Valley mods as the pack grows. Existing packs still work.

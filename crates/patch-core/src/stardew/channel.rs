@@ -326,6 +326,60 @@ pub async fn resolve() -> Result<Pack> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires trusted local pack release, catalog, archive and logistics ZIP; read only"]
+    fn private_pack_archive_smoke() {
+        let archive = std::fs::read(std::env::var_os("STARDEW_PACK_ARCHIVE").unwrap()).unwrap();
+        let release = check_pointer(
+            &std::fs::read_to_string(std::env::var_os("STARDEW_PACK_RELEASE").unwrap()).unwrap(),
+        )
+        .unwrap();
+        let catalog = check_catalog(
+            &release,
+            &std::fs::read(std::env::var_os("STARDEW_PACK_CATALOG").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(hash(&archive), release.archive_sha256);
+        let entries: Vec<_> = catalog
+            .mods
+            .iter()
+            .skip(1)
+            .map(|m| {
+                (
+                    m.folder.clone().unwrap_or_default(),
+                    m.id.clone(),
+                    m.name.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let logistics = catalog
+            .mods
+            .iter()
+            .find(|m| m.id == "NsTut.Automation")
+            .map(|m| {
+                let bytes =
+                    std::fs::read(std::env::var_os("STARDEW_PACK_LOGISTICS").unwrap()).unwrap();
+                assert_eq!(hash(&bytes), m.sha256.as_deref().unwrap());
+                Arc::new(bytes)
+            });
+        let pack = Pack {
+            version: release.overlay_version,
+            digest: release.managed_mods_sha256,
+            local_index: catalog.private_index_sha256,
+            entries,
+            versions: catalog.mods.into_iter().map(|m| m.version).collect(),
+            archive: Arc::new(archive),
+            logistics,
+            installer: Arc::new(Vec::new()),
+        };
+        let files = super::super::payload(false, std::path::Path::new("."), &pack).unwrap();
+        assert!(!files.is_empty());
+        println!(
+            "Verified {} managed payload entries and mod identities",
+            files.len()
+        );
+    }
     #[tokio::test]
     async fn cache_only_reuses_verified_bytes_for_the_same_hash() {
         let cache = Mutex::new(None);
