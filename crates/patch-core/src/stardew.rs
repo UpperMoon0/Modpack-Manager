@@ -824,7 +824,7 @@ mod tests {
             if cfg!(windows) {
                 "Stardew Valley.exe"
             } else {
-                "StardewValley"
+                "Stardew Valley"
             },
         ] {
             fs::write(root.join(file), b"fixture").unwrap();
