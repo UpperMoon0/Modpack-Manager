@@ -2,6 +2,10 @@
 
 See [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases) for the full release history and downloadable files. For current installation instructions, start with the [user guide](README.md).
 
+## 2.0.4
+
+- Repair Stardew mods installed in custom or nested folders without duplicating them or discarding local settings.
+
 ## 2.0.3
 
 - Install and repair Stardew packs containing larger verified textures and audio, with bounded extraction.
