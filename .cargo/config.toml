@@ -1,0 +1,3 @@
+# Retry transient crate downloads in isolated CI and release workspaces.
+[net]
+retry = 5
