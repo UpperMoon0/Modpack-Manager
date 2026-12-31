@@ -268,11 +268,11 @@ struct Manifest {
     version: String,
 }
 // SMAPI uses BOM-aware .NET text reading, including Windows PowerShell's
-// UTF-16LE default. Only local manifests use this compatibility path.
-fn manifest_text(raw: &[u8]) -> Result<String> {
+// UTF-16LE default. Only local manifests and settings use this compatibility path.
+fn local_json_text(raw: &[u8]) -> Result<String> {
     match raw {
         [0xff, 0xfe, 0, 0, rest @ ..] | [0, 0, 0xfe, 0xff, rest @ ..] => {
-            ensure!(rest.len() % 4 == 0, "Truncated UTF-32 manifest");
+            ensure!(rest.len() % 4 == 0, "Truncated UTF-32 JSON");
             rest.chunks_exact(4)
                 .map(|chunk| {
                     let word = chunk.try_into()?;
@@ -281,12 +281,12 @@ fn manifest_text(raw: &[u8]) -> Result<String> {
                     } else {
                         u32::from_be_bytes(word)
                     };
-                    char::from_u32(n).context("Invalid UTF-32 manifest")
+                    char::from_u32(n).context("Invalid UTF-32 JSON")
                 })
                 .collect()
         }
         [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
-            ensure!(rest.len() % 2 == 0, "Truncated UTF-16 manifest");
+            ensure!(rest.len() % 2 == 0, "Truncated UTF-16 JSON");
             let words = rest.chunks_exact(2).map(|chunk| {
                 let word = [chunk[0], chunk[1]];
                 if raw[0] == 0xff {
@@ -367,7 +367,7 @@ fn manifest(path: &Path) -> Result<Manifest> {
         fs::metadata(path)?.len() < 1024 * 1024,
         "Oversized mod manifest"
     );
-    let text = manifest_text(&fs::read(path)?)?;
+    let text = local_json_text(&fs::read(path)?)?;
     // The SMAPI JSON reader binds fields case-insensitively and trims IDs.
     // Preserve field order for repeated spellings. Keep pack verification
     // strict: this compatibility parser is for local installs only.
@@ -828,8 +828,9 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         };
         if canonical == Path::new("Mods").join(ART).join("config.json") {
             if let Some(old) = &previous {
-                let mut cfg: Value =
-                    serde_json::from_slice(old).context("Cannot safely merge portrait settings")?;
+                let text = local_json_text(old).context("Cannot decode portrait settings")?;
+                let mut cfg: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                    .context("Cannot safely merge portrait settings")?;
                 ensure!(cfg.is_object(), "Invalid portrait settings");
                 if cfg["Penny"] == "disabled" && cfg["EnableMod"] == "true" {
                     continue;
@@ -1436,6 +1437,52 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("downgrade"));
+    }
+
+    #[test]
+    fn adopted_portrait_config_with_bom_retains_player_choices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut pack = mod_fixture(root);
+        pack.entries = vec![(ART.into(), "OhoDavi.SDVAnimeP".into(), "Portraits".into())];
+        let config = format!("Mods/{ART}/config.json");
+        let manifest = format!("Mods/{ART}/manifest.json");
+        let meta = br#"{"UniqueID":"OhoDavi.SDVAnimeP","Version":"1.1.1"}"#;
+        let (archive, index) = indexed_asset_archive(&[
+            (&manifest, meta),
+            (&config, br#"{"Penny":"disabled","EnableMod":"true"}"#),
+        ]);
+        pack.archive = std::sync::Arc::new(archive);
+        pack.local_index = index;
+        let dir = root.join("Mods/MyMods/Portraits");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), meta).unwrap();
+        let file = dir.join("config.json");
+        let text = "\u{feff}{\"Penny\":\"enabled\",\"Alex\":\"disabled\"}";
+        for bytes in [
+            text.as_bytes().to_vec(),
+            text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        ] {
+            fs::write(&file, &bytes).unwrap();
+            let review = plan(root, &pack).unwrap();
+            let result = apply(root, &review.fingerprint, &pack).unwrap();
+            assert_eq!(
+                fs::read(
+                    result
+                        .backup
+                        .unwrap()
+                        .join(file.strip_prefix(root).unwrap())
+                )
+                .unwrap(),
+                bytes
+            );
+            let value: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({"Penny":"disabled","Alex":"disabled","EnableMod":"true"})
+            );
+            assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        }
     }
 
     #[test]
