@@ -325,6 +325,118 @@ fn same_folder(actual: &Path, expected: &Path) -> bool {
     actual == expected
 }
 
+fn overlapping_folders(a: &Path, b: &Path) -> bool {
+    a.ancestors().any(|parent| same_folder(parent, b))
+        || b.ancestors().any(|parent| same_folder(parent, a))
+}
+
+// A SMAPI UniqueID, not a manually chosen folder name, identifies a mod.
+// Update a single existing installation in place so configs and extra files
+// remain where the mod expects them. A true duplicate still needs intervention.
+fn installed_folders(
+    root: &Path,
+    pack: &Pack,
+    install_loader: bool,
+) -> Result<BTreeMap<PathBuf, PathBuf>> {
+    let mods = checked(root, Path::new("Mods"))?;
+    let mut folders = BTreeMap::new();
+    let mut all = Vec::new();
+    if mods.exists() {
+        ensure!(mods.is_dir(), "Mods must be a directory");
+        for item in walkdir::WalkDir::new(&mods)
+            .max_depth(12)
+            .into_iter()
+            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        {
+            let entry = item?;
+            if !entry.file_name().eq_ignore_ascii_case("manifest.json") {
+                continue;
+            }
+            let path = checked(root, entry.path().strip_prefix(root)?)?;
+            if let Ok(found) = manifest(&path) {
+                let dir = path.parent().context("Missing mod folder")?;
+                all.push(dir.to_owned());
+                for (folder, id, ..) in pack.mods() {
+                    if found.id.eq_ignore_ascii_case(id) {
+                        let expected = Path::new("Mods").join(folder);
+                        ensure!(dir != mods, "Move {id} into a dedicated mod folder");
+                        // Do not create a second manifest with different casing.
+                        let standard =
+                            checked(root, &dir.strip_prefix(root)?.join("manifest.json"))?;
+                        ensure!(
+                            standard.is_file(),
+                            "Rename the manifest for {id} to manifest.json"
+                        );
+                        let actual = dir.strip_prefix(root)?.to_owned();
+                        ensure!(
+                            folders.insert(expected, actual).is_none(),
+                            "Multiple installations of {id} exist. Keep just one mod folder."
+                        );
+                    }
+                }
+                if install_loader {
+                    for (folder, id) in BUNDLED {
+                        if found.id.eq_ignore_ascii_case(id) {
+                            ensure!(same_folder(dir, &mods.join(folder)),
+                                "{id} is already installed in {}. Move it to Mods/{folder} to avoid duplicates.",
+                                path.display());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (folder, ..) in pack.mods() {
+        let expected = Path::new("Mods").join(folder);
+        let canonical = checked(root, &expected)?;
+        let actual = folders.entry(expected.clone()).or_insert(expected);
+        let target = checked(root, actual)?;
+        if !same_folder(&target, &canonical) {
+            // Disallow adopting into a parent/child of any other installed mod.
+            for other in &all {
+                if !same_folder(&target, other) {
+                    ensure!(
+                        !overlapping_folders(&target, other),
+                        "Overlapping mod folders at {}",
+                        target.display()
+                    );
+                }
+            }
+            // Never repurpose another managed mod's intended destination.
+            for (other, ..) in pack.mods() {
+                let reserved = mods.join(other);
+                if !same_folder(&canonical, &reserved) {
+                    ensure!(
+                        !overlapping_folders(&target, &reserved),
+                        "Conflicting managed mod folder at {}",
+                        target.display()
+                    );
+                }
+            }
+            if install_loader {
+                for (other, _) in BUNDLED {
+                    let reserved = mods.join(other);
+                    ensure!(
+                        !overlapping_folders(&target, &reserved),
+                        "Conflicting SMAPI mod folder at {}",
+                        target.display()
+                    );
+                }
+            }
+        }
+    }
+    Ok(folders)
+}
+
+fn installed_path(rel: &Path, folders: &BTreeMap<PathBuf, PathBuf>) -> PathBuf {
+    for (expected, actual) in folders {
+        if let Ok(rest) = rel.strip_prefix(expected) {
+            return actual.join(rest);
+        }
+    }
+    rel.to_owned()
+}
+
 fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     validate(root)?;
     let installed = platform::loader_version(root)?;
@@ -339,36 +451,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         checked_smapi_launcher(root, LAUNCHER)?;
         require_runtime_files(root)?;
     }
-    let mods = checked(root, Path::new("Mods"))?;
-    if mods.exists() {
-        ensure!(mods.is_dir(), "Mods must be a directory");
-        for item in walkdir::WalkDir::new(&mods)
-            .max_depth(12)
-            .into_iter()
-            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        {
-            let entry = item?;
-            if !entry.file_name().eq_ignore_ascii_case("manifest.json") {
-                continue;
-            }
-            let path = checked(root, entry.path().strip_prefix(root)?)?;
-            if let Ok(found) = manifest(&path) {
-                for (folder, id) in pack
-                    .mods()
-                    .map(|(f, id, _)| (f, id))
-                    .chain(BUNDLED.into_iter().filter(|_| install_loader))
-                {
-                    if found.id.eq_ignore_ascii_case(id) {
-                        ensure!(
-                            same_folder(path.parent().context("Missing mod folder")?,&mods.join(folder)),
-                            "{id} is already installed in {}. Move it to Mods/{folder} to avoid duplicates.",
-                            path.display()
-                        );
-                    }
-                }
-            }
-        }
-    }
+    let folders = installed_folders(root, pack, install_loader)?;
 
     let mut components = vec![Component {
         name: "SMAPI".into(),
@@ -382,7 +465,8 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     }];
     for (i, (folder, id, name)) in pack.mods().enumerate() {
         let target = pack.versions[i + 1].as_str();
-        let path = checked(root, &Path::new("Mods").join(folder).join("manifest.json"))?;
+        let canonical = Path::new("Mods").join(folder).join("manifest.json");
+        let path = checked(root, &installed_path(&canonical, &folders))?;
         let installed = if path.exists() {
             let current = manifest(&path)?;
             ensure!(
@@ -410,7 +494,14 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     fingerprint.update(root.as_os_str().as_encoded_bytes());
     fingerprint.update(&pack.digest);
     fingerprint.update(&pack.version);
-    for (rel, mut bytes) in payload(install_loader, root, pack)? {
+    for (expected, actual) in &folders {
+        fingerprint.update(expected.as_os_str().as_encoded_bytes());
+        fingerprint.update([0]);
+        fingerprint.update(actual.as_os_str().as_encoded_bytes());
+        fingerprint.update([0]);
+    }
+    for (canonical, mut bytes) in payload(install_loader, root, pack)? {
+        let rel = installed_path(&canonical, &folders);
         let path = checked(root, &rel)?;
         let previous = if path.exists() {
             ensure!(
@@ -422,7 +513,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         } else {
             None
         };
-        if rel == Path::new("Mods").join(ART).join("config.json") {
+        if canonical == Path::new("Mods").join(ART).join("config.json") {
             if let Some(old) = &previous {
                 let mut cfg: Value =
                     serde_json::from_slice(old).context("Cannot safely merge portrait settings")?;
@@ -435,12 +526,23 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
                 bytes = serde_json::to_vec_pretty(&cfg)?;
             }
         }
+        // Preserve local settings when adopting a manually installed mod.
+        // The portraits patch above still merges its required keys.
+        if rel != canonical
+            && canonical
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case("config.json"))
+            && canonical != Path::new("Mods").join(ART).join("config.json")
+            && previous.is_some()
+        {
+            continue;
+        }
         let Some(edit) = change(&rel, &path, previous.as_deref(), bytes)? else {
             continue;
         };
         let index = pack
             .mods()
-            .position(|(dir, ..)| rel.starts_with(Path::new("Mods").join(dir)))
+            .position(|(dir, ..)| canonical.starts_with(Path::new("Mods").join(dir)))
             .map_or(0, |i| i + 1);
         components[index].changes += 1;
         fingerprint.update(rel.to_string_lossy().as_bytes());
@@ -688,6 +790,178 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         (zip.finish().unwrap().into_inner(), hash(&index))
+    }
+
+    fn mod_fixture(root: &Path) -> Pack {
+        let id = "MindMeltMax.ChangeFarmCaves";
+        let assets: &[(&str, &[u8])] = &[
+            (
+                "Mods/ChangeFarmCaves/manifest.json",
+                br#"{"UniqueID":"MindMeltMax.ChangeFarmCaves","Version":"1.1.1"}"#,
+            ),
+            ("Mods/ChangeFarmCaves/ChangeFarmCaves.dll", b"new dll"),
+            ("Mods/ChangeFarmCaves/config.json", br#"{"custom":false}"#),
+        ];
+        let (archive, local_index) = indexed_asset_archive(assets);
+        let inner = zip::ZipWriter::new(Cursor::new(Vec::new()))
+            .finish()
+            .unwrap()
+            .into_inner();
+        let mut installer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let platform = if cfg!(windows) { "windows" } else { "linux" };
+        installer
+            .start_file(
+                format!("SMAPI 4.5.2 installer/internal/{platform}/install.dat"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        installer.write_all(&inner).unwrap();
+        let installer = installer.finish().unwrap().into_inner();
+        fs::create_dir(root.join("Content")).unwrap();
+        for file in [
+            "Stardew Valley.dll",
+            "Stardew Valley.runtimeconfig.json",
+            if cfg!(windows) {
+                "Stardew Valley.exe"
+            } else {
+                "Stardew Valley"
+            },
+        ] {
+            fs::write(root.join(file), b"fixture").unwrap();
+        }
+        let rid = if cfg!(windows) {
+            "win-x64"
+        } else {
+            "linux-x64"
+        };
+        let key = format!("net/{rid}");
+        fs::write(root.join("Stardew Valley.deps.json"),
+            serde_json::json!({"runtimeTarget":{"name":key},"targets":{(key):{"Stardew Valley/1.6.15.24356":{}}}}).to_string()).unwrap();
+        Pack {
+            version: "1.6.15-nstut.14".into(),
+            digest: "fixture".into(),
+            local_index,
+            entries: vec![(
+                "ChangeFarmCaves".into(),
+                id.into(),
+                "Change Farm Caves".into(),
+            )],
+            versions: vec!["4.5.2".into(), "1.1.1".into()],
+            archive: std::sync::Arc::new(archive),
+            logistics: None,
+            installer: std::sync::Arc::new(installer),
+        }
+    }
+
+    fn install_nested_fixture(root: &Path, version: &str) -> PathBuf {
+        let dir = root.join("Mods/Change Farm Caves 1.1.0/ChangeFarmCaves");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::json!({
+                "UniqueID":"MindMeltMax.ChangeFarmCaves","Version":version
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(dir.join("ChangeFarmCaves.dll"), b"old dll").unwrap();
+        fs::write(dir.join("config.json"), br#"{"custom":true}"#).unwrap();
+        fs::write(dir.join("unmanaged.json"), b"player data").unwrap();
+        dir
+    }
+
+    #[test]
+    fn nested_manual_mod_is_repaired_in_place_without_losing_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let review = plan(root, &pack).unwrap();
+        assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        assert_eq!(review.components[1].changes, 2);
+        let applied = apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(
+            manifest(&dir.join("manifest.json")).unwrap().version,
+            "1.1.1"
+        );
+        assert_eq!(
+            fs::read(dir.join("ChangeFarmCaves.dll")).unwrap(),
+            b"new dll"
+        );
+        assert_eq!(
+            fs::read(dir.join("config.json")).unwrap(),
+            br#"{"custom":true}"#
+        );
+        assert_eq!(
+            fs::read(dir.join("unmanaged.json")).unwrap(),
+            b"player data"
+        );
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
+        assert_eq!(
+            fs::read(
+                applied
+                    .backup
+                    .unwrap()
+                    .join(dir.strip_prefix(root).unwrap())
+                    .join("ChangeFarmCaves.dll")
+            )
+            .unwrap(),
+            b"old dll"
+        );
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+    }
+
+    #[test]
+    fn actual_duplicates_and_newer_nested_mods_still_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.2");
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("Refusing to downgrade"));
+        install_nested_fixture(root, "1.1.0");
+        let canonical = root.join("Mods/ChangeFarmCaves");
+        fs::create_dir_all(&canonical).unwrap();
+        fs::copy(dir.join("manifest.json"), canonical.join("manifest.json")).unwrap();
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("Multiple installations"));
+    }
+
+    #[test]
+    fn nested_mod_inside_another_mod_is_not_adopted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        fs::write(
+            dir.parent().unwrap().join("manifest.json"),
+            br#"{"UniqueID":"Other.Unrelated","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("Overlapping mod folders"));
+    }
+
+    #[test]
+    fn relocation_between_review_and_apply_requires_new_review() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let review = plan(root, &pack).unwrap();
+        let moved = root.join("Mods/Moved");
+        fs::rename(dir, &moved).unwrap();
+        assert!(apply(root, &review.fingerprint, &pack).is_err());
+        assert_eq!(
+            fs::read(moved.join("ChangeFarmCaves.dll")).unwrap(),
+            b"old dll"
+        );
     }
 
     #[test]
