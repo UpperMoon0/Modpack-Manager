@@ -341,7 +341,16 @@ fn manifest(path: &Path) -> Result<Manifest> {
         }
     }
     let parse = |raw: &str| {
-        let mut reader = json5::Deserializer::from_str(raw.trim_start_matches('\u{feff}'))?;
+        let raw = raw.trim_start_matches('\u{feff}');
+        // Standard JSON permits literal line and paragraph separators in
+        // strings. Use JSON5 only for extensions like comments and trailing commas.
+        let mut json = serde_json::Deserializer::from_str(raw);
+        if let Ok(parsed) = serde::Deserializer::deserialize_map(&mut json, LocalManifest) {
+            if json.end().is_ok() {
+                return Ok(parsed);
+            }
+        }
+        let mut reader = json5::Deserializer::from_str(raw)?;
         serde::Deserializer::deserialize_map(&mut reader, LocalManifest)
     };
     // SMAPI JsonHelper retries smart delimiters only after a parse error.
@@ -473,10 +482,8 @@ fn local_manifests(mods: &Path) -> Result<Vec<(PathBuf, bool)>> {
             if !ignored_file(&path) {
                 blocked = true;
             }
-            if item.file_name().eq_ignore_ascii_case("manifest.json") {
-                if !linked || reachable {
-                    paths.push((path, reachable && dir != mods));
-                }
+            if item.file_name().eq_ignore_ascii_case("manifest.json") && (!linked || reachable) {
+                paths.push((path, reachable && dir != mods));
             }
         }
         let search = reachable && (dir == mods || !blocked);
@@ -772,6 +779,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         // Preserve local settings when adopting a manually installed mod.
         // The portraits patch above still merges its required keys.
         if rel != canonical
+            && canonical.components().count()==3 // Mods/<mod>/config.json, never assets/config.json
             && canonical
                 .file_name()
                 .is_some_and(|name| name.eq_ignore_ascii_case("config.json"))
@@ -1043,6 +1051,10 @@ mod tests {
                 br#"{"UniqueID":"MindMeltMax.ChangeFarmCaves","Version":"1.1.1"}"#,
             ),
             ("Mods/ChangeFarmCaves/ChangeFarmCaves.dll", b"new dll"),
+            (
+                "Mods/ChangeFarmCaves/assets/config.json",
+                b"new shipped asset",
+            ),
             ("Mods/ChangeFarmCaves/config.json", br#"{"custom":false}"#),
         ];
         let (archive, local_index) = indexed_asset_archive(assets);
@@ -1319,6 +1331,38 @@ mod tests {
     }
 
     #[test]
+    fn nested_asset_named_config_is_repaired_but_root_preferences_survive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        fs::write(dir.join("assets/config.json"), b"stale").unwrap();
+        let review = plan(root, &pack).unwrap();
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(
+            fs::read(dir.join("assets/config.json")).unwrap(),
+            b"new shipped asset"
+        );
+        assert_eq!(
+            fs::read(dir.join("config.json")).unwrap(),
+            br#"{"custom":true}"#
+        );
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+    }
+
+    #[test]
+    fn literal_json_unicode_separators_do_not_block_unrelated_installations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = root.join("Mods/Other");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"),"{\"UniqueID\":\"Other.Mod\",\"Version\":\"1.0.0\",\"Description\":\"a\u{2028}b\u{2029}c\"}").unwrap();
+        assert!(plan(root, &pack).is_ok());
+    }
+
+    #[test]
     fn wrapper_with_load_blocking_file_never_receives_a_repair() {
         for name in ["config.json", "old.dll", "manifest.json", "package.tar.gz"] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1413,7 +1457,7 @@ mod tests {
         let dir = install_nested_fixture(root, "1.1.0");
         let review = plan(root, &pack).unwrap();
         assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
-        assert_eq!(review.components[1].changes, 2);
+        assert_eq!(review.components[1].changes, 3);
         let applied = apply(root, &review.fingerprint, &pack).unwrap();
         assert_eq!(
             manifest(&dir.join("manifest.json")).unwrap().version,
