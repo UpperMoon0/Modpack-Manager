@@ -304,7 +304,7 @@ fn manifest_text(raw: &[u8]) -> Result<String> {
 // trailing commas. JSON5 allows them only outside strings. Preserve comments
 // (including their line terminators) and already escaped characters.
 fn quote_separators(raw: &str) -> std::borrow::Cow<'_, str> {
-    if !raw.contains(['\u{2028}', '\u{2029}']) {
+    if !raw.contains(['\u{2028}', '\u{2029}', '\n', '\r']) {
         return raw.into();
     }
     let mut out = String::with_capacity(raw.len());
@@ -313,6 +313,8 @@ fn quote_separators(raw: &str) -> std::borrow::Cow<'_, str> {
     while let Some(ch) = chars.next() {
         if let Some(end) = quote {
             match ch {
+                '\r' => out.push_str("\\r"),
+                '\n' => out.push_str("\\n"),
                 '\u{2028}' => out.push_str("\\u2028"),
                 '\u{2029}' => out.push_str("\\u2029"),
                 '\\' => {
@@ -334,8 +336,13 @@ fn quote_separators(raw: &str) -> std::borrow::Cow<'_, str> {
             '/' if chars.next_if_eq(&'/').is_some() => {
                 out.push('/');
                 for c in chars.by_ref() {
-                    out.push(c);
-                    if matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                    // Only CR and LF terminate a Newtonsoft line comment.
+                    out.push(if matches!(c, '\u{2028}' | '\u{2029}') {
+                        ' '
+                    } else {
+                        c
+                    });
+                    if matches!(c, '\r' | '\n') {
                         break;
                     }
                 }
@@ -1419,6 +1426,16 @@ mod tests {
         let custom="{/* editor's \"quoted\" note */ \"UniqueID\":\"Other.Mod\", // \"label\"\n\"Version\":\"1.0.0\", \"Description\":\"a\u{2028}b\u{2029}c\",}";
         fs::write(dir.join("manifest.json"), custom).unwrap();
         assert!(plan(root, &pack).is_ok());
+        let another="{\"UniqueID\":\"MindMeltMax.ChangeFarmCaves\",\"Version\":\"9.0.0\", // text\u{2028}\"UniqueID\":\"Other.Mod\",\n\"Description\":\"first\r\nsecond\"}";
+        fs::write(dir.join("manifest.json"), another).unwrap();
+        assert_eq!(
+            manifest(&dir.join("manifest.json")).unwrap().id,
+            "MindMeltMax.ChangeFarmCaves"
+        );
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("downgrade"));
     }
 
     #[test]
