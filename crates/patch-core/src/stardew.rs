@@ -1,6 +1,8 @@
 //! Plan and apply a verified Stardew release without modifying saves.
 mod platform;
+mod retirement;
 mod transaction;
+use retirement::Removal;
 use transaction::{change, commit, Changes};
 mod channel;
 use anyhow::{ensure, Context, Result};
@@ -48,6 +50,7 @@ const MODS: [(&str, &str, &str); 4] = [
 pub struct StardewPlan {
     pub version: String,
     pub components: Vec<Component>,
+    pub removals: Vec<Removal>,
     pub changes: usize,
     pub write_bytes: u64,
     pub free_bytes: Option<u64>,
@@ -227,6 +230,25 @@ fn payload(loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
             found.id == id && found.version == pack.versions[i + 1],
             "Wrong mod or version in {folder}"
         );
+        if !pack.managed_history.is_empty() {
+            let prefix = Path::new("Mods").join(folder);
+            let mut files = BTreeMap::new();
+            for (path, data) in &result {
+                if let Ok(rel) = path.strip_prefix(&prefix) {
+                    files.insert(
+                        rel.to_str().context("Non-UTF-8 path")?.replace('\\', "/"),
+                        hash(data),
+                    );
+                }
+            }
+            let tree = retirement::digest(&files, false);
+            ensure!(
+                pack.managed_history
+                    .iter()
+                    .any(|b| b.id == id && b.version == found.version && b.tree_sha256 == tree),
+                "Published files for {id} do not match the managed history"
+            );
+        }
     }
     if loader {
         let bytes = pack.installer.as_slice();
@@ -471,11 +493,31 @@ pub async fn resolve(root: &Path) -> Result<Pack> {
 }
 
 fn same_folder(actual: &Path, expected: &Path) -> bool {
-    #[cfg(windows)]
-    if actual != expected {
-        return matches!((actual.canonicalize(),expected.canonicalize()), (Ok(a),Ok(b)) if a==b);
+    if actual == expected {
+        return true;
     }
-    actual == expected
+    #[cfg(windows)]
+    {
+        matches!((actual.canonicalize(),expected.canonicalize()), (Ok(a),Ok(b)) if a==b)
+    }
+    #[cfg(unix)]
+    {
+        // Linux can host case-insensitive filesystems too (e.g. Windows-backed
+        // WSL mounts). realpath may preserve the spelling supplied by the caller.
+        // Only accept an existing alias, never links or two planned names.
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(a), Ok(b)) = (actual.symlink_metadata(), expected.symlink_metadata()) else {
+            return false;
+        };
+        a.ino() != 0
+            && (a.dev(), a.ino()) == (b.dev(), b.ino())
+            && ((a.is_dir() && b.is_dir())
+                || (a.is_file() && b.is_file() && a.nlink() == 1 && b.nlink() == 1))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
 }
 
 fn overlapping_folders(a: &Path, b: &Path) -> bool {
@@ -588,6 +630,7 @@ fn installed_folders(
     root: &Path,
     pack: &Pack,
     install_loader: bool,
+    removals: &mut Vec<Removal>,
 ) -> Result<BTreeMap<PathBuf, PathBuf>> {
     let mods = checked(root, Path::new("Mods"))?;
     let mut folders = BTreeMap::new();
@@ -611,6 +654,23 @@ fn installed_folders(
                     })
                 }
             };
+            if discoverable
+                && pack
+                    .managed_history
+                    .iter()
+                    .any(|b| b.id.eq_ignore_ascii_case(&found.id))
+                && !pack
+                    .mods()
+                    .any(|(_, id, _)| found.id.eq_ignore_ascii_case(id))
+            {
+                removals.push(Removal::review(
+                    root,
+                    dir.strip_prefix(root)?.to_owned(),
+                    found,
+                    &pack.managed_history,
+                )?);
+                continue;
+            }
             for (folder, id, ..) in pack.mods() {
                 if found.id.eq_ignore_ascii_case(id) {
                     let expected = Path::new("Mods").join(folder);
@@ -758,7 +818,12 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         checked_smapi_launcher(root, LAUNCHER)?;
         require_runtime_files(root)?;
     }
-    let folders = installed_folders(root, pack, install_loader)?;
+    let mut removals = Vec::new();
+    let folders = installed_folders(root, pack, install_loader, &mut removals)?;
+    removals.sort_by(|a, b| a.folder.cmp(&b.folder));
+    for item in &removals {
+        item.check_location(root, &folders)?;
+    }
     let mut spellings = SpellingIndex::default();
 
     let mut components = vec![Component {
@@ -807,6 +872,12 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     fingerprint.update(root.as_os_str().as_encoded_bytes());
     fingerprint.update(&pack.digest);
     fingerprint.update(&pack.version);
+    for item in &removals {
+        fingerprint.update(b"\0retire\0");
+        fingerprint.update(item.folder.as_os_str().as_encoded_bytes());
+        fingerprint.update([0]);
+        fingerprint.update(&item.snapshot);
+    }
     for (expected, actual) in &folders {
         fingerprint.update(expected.as_os_str().as_encoded_bytes());
         fingerprint.update([0]);
@@ -828,6 +899,13 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
             None
         };
         if canonical == Path::new("Mods").join(ART).join("config.json") {
+            if !pack
+                .mods()
+                .any(|(_, id, _)| id == "NsTut.PennyPortraitOverride")
+            {
+                // No override to reconcile: leave the player's settings alone.
+                continue;
+            }
             if let Some(old) = &previous {
                 let text = local_json_text(old).context("Cannot decode portrait settings")?;
                 let mut cfg: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
@@ -870,7 +948,8 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         StardewPlan {
             version: pack.version.clone(),
             components,
-            changes: changes.len(),
+            changes: changes.len() + removals.iter().map(|r| r.files).sum::<usize>(),
+            removals,
             write_bytes: changes.values().map(|v| v.bytes.len() as u64).sum(),
             free_bytes: fs2::available_space(root).ok(),
             fingerprint: hex::encode(fingerprint.finalize()),
@@ -963,8 +1042,8 @@ pub fn apply(root: &Path, expected: &str, pack: &Pack) -> Result<StardewPlan> {
         review.fingerprint == expected,
         "The release or game files changed. Review the pack again."
     );
-    if !changes.is_empty() {
-        review.backup = Some(commit(root, changes, &manager)?);
+    if review.changes > 0 {
+        review.backup = Some(commit(root, changes, &manager, &review.removals)?);
     }
     Ok(review)
 }
@@ -999,7 +1078,7 @@ mod tests {
                     .unwrap(),
             );
         }
-        assert!(commit(root, changes, root).is_err());
+        assert!(commit(root, changes, root, &[]).is_err());
         assert_eq!(fs::read(root.join("a")).unwrap(), b"previous");
     }
 
@@ -1009,10 +1088,11 @@ mod tests {
         let actual = d.path().join("contentpatcher");
         let expected = d.path().join("ContentPatcher");
         fs::create_dir(&actual).unwrap();
-        assert_eq!(
-            same_folder(&actual, &expected),
-            cfg!(windows) && expected.exists()
-        );
+        assert_eq!(same_folder(&actual, &expected), expected.exists());
+        if !expected.exists() {
+            fs::create_dir(&expected).unwrap();
+            assert!(!same_folder(&actual, &expected));
+        }
         assert!(!same_folder(&actual, &d.path().join("Moved")));
     }
 
@@ -1158,6 +1238,7 @@ mod tests {
         fs::write(root.join("Stardew Valley.deps.json"),
             serde_json::json!({"runtimeTarget":{"name":key},"targets":{(key):{"Stardew Valley/1.6.15.24356":{}}}}).to_string()).unwrap();
         Pack {
+            managed_history: vec![],
             version: "1.6.15-nstut.14".into(),
             digest: "fixture".into(),
             local_index,
@@ -1171,6 +1252,138 @@ mod tests {
             logistics: None,
             installer: std::sync::Arc::new(installer),
         }
+    }
+
+    fn retirement_fixture(root: &Path) -> Pack {
+        let mut pack = mod_fixture(root);
+        let review = plan(root, &pack).unwrap();
+        apply(root, &review.fingerprint, &pack).unwrap();
+        // Independent of the on-disk scan; use the publisher's wire format.
+        let mut tree = Sha256::new();
+        for (name, data) in [
+            ("ChangeFarmCaves.dll", "new dll"),
+            ("assets/config.json", "new shipped asset"),
+            (
+                "manifest.json",
+                r#"{"UniqueID":"MindMeltMax.ChangeFarmCaves","Version":"1.1.1"}"#,
+            ),
+        ] {
+            tree.update(format!("{name}\0{}", hash(data.as_bytes())));
+        }
+        pack.managed_history.push(retirement::Build {
+            id: pack.entries[0].1.clone(),
+            version: pack.versions[1].clone(),
+            tree_sha256: hex::encode(tree.finalize()),
+        });
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        let mut unmatched = pack.managed_history[0].clone();
+        unmatched.tree_sha256 = "0".repeat(64);
+        let original = std::mem::replace(&mut pack.managed_history[0], unmatched);
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("managed history"));
+        pack.managed_history.push(original);
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        pack.entries.clear();
+        pack.versions.truncate(1);
+        let (archive, index) = indexed_asset_archive(&[]);
+        pack.archive = std::sync::Arc::new(archive);
+        pack.local_index = index;
+        pack
+    }
+
+    #[test]
+    fn retirement_matches_identity_not_path_and_preserves_settings_and_siblings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = retirement_fixture(root);
+        let rel = Path::new("Mods/Collection/Some other name");
+        let dir = root.join(rel);
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        fs::rename(root.join("Mods/ChangeFarmCaves"), &dir).unwrap();
+        fs::write(dir.join("config.json"), b"custom").unwrap();
+        let sibling = root.join("Mods/Collection/Personal");
+        fs::create_dir(&sibling).unwrap();
+        fs::write(
+            sibling.join("manifest.json"),
+            br#"{"UniqueID":"Mine.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert_eq!(review.removals.len(), 1);
+        assert_eq!(review.changes, 4);
+        assert!(dir.is_dir());
+        let result = apply(root, &review.fingerprint, &pack).unwrap();
+        assert!(!dir.exists());
+        let backup = result.backup.unwrap().join(rel);
+        assert_eq!(fs::read(backup.join("config.json")).unwrap(), b"custom");
+        assert_eq!(
+            fs::read(backup.join("ChangeFarmCaves.dll")).unwrap(),
+            b"new dll"
+        );
+        assert!(sibling.join("manifest.json").exists());
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+    }
+
+    #[test]
+    fn retirement_fails_closed_and_rechecks_review_even_for_settings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut pack = retirement_fixture(root);
+        let dir = root.join("Mods/ChangeFarmCaves");
+        let review = plan(root, &pack).unwrap();
+        fs::write(dir.join("config.json"), b"edit").unwrap();
+        assert!(apply(root, &review.fingerprint, &pack).is_err());
+        fs::write(dir.join("personal.txt"), b"mine").unwrap();
+        assert!(plan(root, &pack).is_err());
+        fs::remove_file(dir.join("personal.txt")).unwrap();
+        fs::write(dir.join("assets/config.json"), b"edited").unwrap();
+        assert!(plan(root, &pack).is_err());
+        pack.managed_history.clear();
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        assert!(dir.join("manifest.json").exists());
+    }
+
+    #[test]
+    fn rollback_restores_retired_folder_after_later_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = retirement_fixture(root);
+        let review = plan(root, &pack).unwrap();
+        let dest = root.join("other");
+        let edit = change(Path::new("other"), &dest, None, b"new".to_vec())
+            .unwrap()
+            .unwrap();
+        fs::write(&dest, b"late edit").unwrap();
+        assert!(commit(
+            root,
+            Changes::from([("other".into(), edit)]),
+            &root.join(".modpack-manager"),
+            &review.removals
+        )
+        .is_err());
+        assert_eq!(fs::read(dest).unwrap(), b"late edit");
+        assert_eq!(plan(root, &pack).unwrap().fingerprint, review.fingerprint);
+    }
+
+    #[test]
+    fn retirement_skips_disabled_copies_and_rejects_nested_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = retirement_fixture(root);
+        let dir = root.join("Mods/ChangeFarmCaves");
+        let disabled = root.join("Mods/.disabled");
+        fs::rename(&dir, &disabled).unwrap();
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        fs::rename(&disabled, &dir).unwrap();
+        fs::write(
+            dir.join("assets/manifest.json"),
+            br#"{"UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(plan(root, &pack).is_err());
+        assert!(dir.is_dir());
     }
 
     fn install_nested_fixture(root: &Path, version: &str) -> PathBuf {
@@ -1368,6 +1581,25 @@ mod tests {
     }
 
     #[test]
+    fn distinct_or_planned_payload_spellings_remain_ambiguous() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let upper = Path::new("Mods/Example/Assets");
+        let lower = Path::new("Mods/Example/assets");
+        let mut index = SpellingIndex::default();
+        index.check(root, upper).unwrap();
+        assert!(index.check(root, lower).is_err());
+
+        fs::create_dir_all(root.join(upper)).unwrap();
+        if !root.join(lower).exists() {
+            fs::create_dir(root.join(lower)).unwrap();
+            let mut index = SpellingIndex::default();
+            assert!(index.check(root, upper).is_err());
+            assert!(index.check(root, lower).is_err());
+        }
+    }
+
+    #[test]
     fn nested_payload_aliases_follow_disk_semantics() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -1460,6 +1692,26 @@ mod tests {
         fs::write(dir.join("manifest.json"), meta).unwrap();
         let file = dir.join("config.json");
         let text = "\u{feff}{\"Penny\":\"enabled\",\"Alex\":\"disabled\"}";
+        fs::write(&file, text).unwrap();
+        let review = plan(root, &pack).unwrap();
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), text.as_bytes());
+        pack.entries.push((
+            "[CP] Penny Modified".into(),
+            "NsTut.PennyPortraitOverride".into(),
+            "Penny portraits & sprites".into(),
+        ));
+        pack.versions.push("1.1.1".into());
+        let (archive, index) = indexed_asset_archive(&[
+            (&manifest, meta),
+            (&config, br#"{"Penny":"disabled","EnableMod":"true"}"#),
+            (
+                "Mods/[CP] Penny Modified/manifest.json",
+                br#"{"UniqueID":"NsTut.PennyPortraitOverride","Version":"1.1.1"}"#,
+            ),
+        ]);
+        pack.archive = std::sync::Arc::new(archive);
+        pack.local_index = index;
         for bytes in [
             text.as_bytes().to_vec(),
             text.encode_utf16().flat_map(u16::to_le_bytes).collect(),

@@ -21,6 +21,8 @@ struct Catalog {
     schema_version: u32,
     private_index_sha256: String,
     mods: Vec<Mod>,
+    #[serde(default)]
+    managed_history: Vec<super::retirement::Build>,
 }
 #[derive(Deserialize)]
 struct Mod {
@@ -35,6 +37,7 @@ struct Mod {
     file: Option<u64>,
 }
 pub struct Pack {
+    pub(super) managed_history: Vec<super::retirement::Build>,
     pub version: String,
     pub digest: String,
     pub local_index: String,
@@ -124,11 +127,26 @@ fn check_catalog(pointer: &Release, bytes: &[u8]) -> Result<Catalog> {
     );
     let mut c: Catalog = serde_json::from_slice(bytes)?;
     ensure!(
-        matches!(c.schema_version, 1 | 2)
+        matches!(c.schema_version, 1..=3)
             && (2..=256).contains(&c.mods.len())
             && c.mods[0].id == "SMAPI",
         "Unknown Stardew mod list"
     );
+    super::retirement::validate(&c.managed_history)?;
+    if c.schema_version == 3 {
+        ensure!(
+            c.mods[1..].iter().all(|m| c
+                .managed_history
+                .iter()
+                .any(|b| b.id == m.id && b.version == m.version)),
+            "Incomplete Stardew mod history"
+        );
+    } else {
+        ensure!(
+            c.managed_history.is_empty(),
+            "Unexpected legacy mod history"
+        );
+    }
     if c.schema_version == 1 {
         ensure!(
             c.mods.len() == MODS.len() + 1
@@ -301,6 +319,7 @@ pub async fn resolve() -> Result<Pack> {
     };
     let installer = download(&catalog.mods[0], &SMAPI).await?;
     Ok(Pack {
+        managed_history: catalog.managed_history,
         version: release.overlay_version,
         digest: release.managed_mods_sha256,
         local_index: catalog.private_index_sha256,
@@ -327,17 +346,17 @@ pub async fn resolve() -> Result<Pack> {
 mod tests {
     use super::*;
 
-    #[test]
-    #[ignore = "requires trusted local pack release, catalog, archive and logistics ZIP; read only"]
-    fn private_pack_archive_smoke() {
-        let archive = std::fs::read(std::env::var_os("STARDEW_PACK_ARCHIVE").unwrap()).unwrap();
+    fn fixture_pack(prefix: &str) -> Pack {
+        let archive =
+            std::fs::read(std::env::var_os(format!("{prefix}_ARCHIVE")).unwrap()).unwrap();
         let release = check_pointer(
-            &std::fs::read_to_string(std::env::var_os("STARDEW_PACK_RELEASE").unwrap()).unwrap(),
+            &std::fs::read_to_string(std::env::var_os(format!("{prefix}_RELEASE")).unwrap())
+                .unwrap(),
         )
         .unwrap();
         let catalog = check_catalog(
             &release,
-            &std::fs::read(std::env::var_os("STARDEW_PACK_CATALOG").unwrap()).unwrap(),
+            &std::fs::read(std::env::var_os(format!("{prefix}_CATALOG")).unwrap()).unwrap(),
         )
         .unwrap();
         assert_eq!(hash(&archive), release.archive_sha256);
@@ -358,12 +377,20 @@ mod tests {
             .iter()
             .find(|m| m.id == "NsTut.Automation")
             .map(|m| {
-                let bytes =
-                    std::fs::read(std::env::var_os("STARDEW_PACK_LOGISTICS").unwrap()).unwrap();
+                let bytes = std::fs::read(std::env::var_os(format!("{prefix}_LOGISTICS")).unwrap())
+                    .unwrap();
                 assert_eq!(hash(&bytes), m.sha256.as_deref().unwrap());
                 Arc::new(bytes)
             });
-        let pack = Pack {
+        let installer = std::env::var_os("STARDEW_TEST_INSTALLER")
+            .map(|file| {
+                let bytes = std::fs::read(file).unwrap();
+                assert_eq!(hash(&bytes), catalog.mods[0].sha256.as_deref().unwrap());
+                bytes
+            })
+            .unwrap_or_default();
+        Pack {
+            managed_history: catalog.managed_history,
             version: release.overlay_version,
             digest: release.managed_mods_sha256,
             local_index: catalog.private_index_sha256,
@@ -371,8 +398,80 @@ mod tests {
             versions: catalog.mods.into_iter().map(|m| m.version).collect(),
             archive: Arc::new(archive),
             logistics,
-            installer: Arc::new(Vec::new()),
-        };
+            installer: Arc::new(installer),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires two verified packs, SMAPI installer, and a read-only game source"]
+    fn private_retirement_upgrade() {
+        use super::super::{apply, plan};
+        use std::{fs, path::PathBuf};
+        let game = PathBuf::from(std::env::var_os("STARDEW_TEST_GAME").unwrap());
+        let old = fixture_pack("STARDEW_OLD");
+        let new = fixture_pack("STARDEW_PACK");
+        let old_folder = std::env::var("STARDEW_TEST_RETIRED_FOLDER").unwrap();
+        assert!(old.entries.iter().any(|(f, ..)| f == &old_folder));
+        for nested in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            fs::create_dir(root.join("Content")).unwrap();
+            for name in [
+                "Stardew Valley.dll",
+                "Stardew Valley.exe",
+                "Stardew Valley.deps.json",
+                "Stardew Valley.runtimeconfig.json",
+            ] {
+                fs::copy(game.join(name), root.join(name)).unwrap();
+            }
+            let fresh = plan(root, &old).unwrap();
+            apply(root, &fresh.fingerprint, &old).unwrap();
+            assert_eq!(plan(root, &old).unwrap().changes, 0);
+            let mut rel = PathBuf::from("Mods").join(&old_folder);
+            if nested {
+                let manual = PathBuf::from("Mods/Manual download").join(&old_folder);
+                fs::create_dir(root.join("Mods/Manual download")).unwrap();
+                fs::rename(root.join(&rel), root.join(&manual)).unwrap();
+                rel = manual;
+                // The manual distribution predates the pack-added license.
+                fs::remove_file(root.join(&rel).join("LICENSE.txt")).unwrap();
+            }
+            let config = rel.join("config.json");
+            fs::write(root.join(&config), b"player settings").unwrap();
+            if nested && std::env::var_os("STARDEW_INTERMEDIATE_RELEASE").is_some() {
+                let intermediate = fixture_pack("STARDEW_INTERMEDIATE");
+                let update = plan(root, &intermediate).unwrap();
+                assert!(update.removals.is_empty());
+                apply(root, &update.fingerprint, &intermediate).unwrap();
+                assert!(root.join(&rel).exists());
+                println!(
+                    "Installed intermediate {} with retired mod still present",
+                    intermediate.version
+                );
+            }
+            let review = plan(root, &new).unwrap();
+            assert_eq!(review.removals.len(), 1);
+            assert_eq!(review.removals[0].folder, rel);
+            assert!(root.join(&rel).exists());
+            let result = apply(root, &review.fingerprint, &new).unwrap();
+            assert_eq!(
+                fs::read(result.backup.unwrap().join(&config)).unwrap(),
+                b"player settings"
+            );
+            assert!(!root.join(&rel).exists());
+            assert_eq!(plan(root, &new).unwrap().changes, 0);
+            println!(
+                "Verified {} -> {} (nested={nested})",
+                old.version, new.version
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires trusted local pack release, catalog, archive and logistics ZIP; read only"]
+    fn private_pack_archive_smoke() {
+        let pack = fixture_pack("STARDEW_PACK");
         let files = super::super::payload(false, std::path::Path::new("."), &pack).unwrap();
         assert!(!files.is_empty());
         println!(
@@ -423,6 +522,32 @@ mod tests {
             check_catalog(&pointer, &bytes)
         };
         assert!(parse(&data).is_ok());
+        let good =
+            serde_json::json!({"id":"Author.Old","version":"1.0.0","treeSha256":"a".repeat(64)});
+        data["managedHistory"] = serde_json::json!([good]);
+        assert!(parse(&data).is_err());
+        data["schemaVersion"] = 3.into();
+        assert!(parse(&data).is_err());
+        let current = serde_json::json!({"id":"Author.Example","version":"1.0.0","treeSha256":"b".repeat(64)});
+        let patcher = serde_json::json!({"id":"Pathoschild.ContentPatcher","version":"2.9.1","treeSha256":"c".repeat(64)});
+        data["managedHistory"] = serde_json::json!([good, current, patcher]);
+        assert!(parse(&data).is_ok());
+        for id in [
+            "SMAPI",
+            "smapi.SaveBackup",
+            "SMAPI.ConsoleCommands",
+            "../escape",
+            "",
+        ] {
+            data["managedHistory"][0]["id"] = id.into();
+            assert!(parse(&data).is_err());
+        }
+        data["managedHistory"] = serde_json::json!([good, good, current, patcher]);
+        assert!(parse(&data).is_err());
+        data["managedHistory"] = serde_json::json!([good, current, patcher]);
+        data["managedHistory"][0]["folder"] = "Mods".into();
+        assert!(parse(&data).is_err());
+        data.as_object_mut().unwrap().remove("managedHistory");
         data["schemaVersion"] = 1.into();
         assert!(parse(&data).is_err());
         data["schemaVersion"] = 2.into();

@@ -22,6 +22,7 @@ export interface Review {
   freeBytes?: number | null;
   version: string;
   components: { name: string; installed: string | null; target: string; changes: number }[];
+  removals?: { id: string; version: string; folder: string; files: number }[];
   changes: number;
   fingerprint: string;
   launcher: string;
@@ -159,7 +160,7 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
       try {
         save({root,version:data.version,launcher:data.launcher,logistics:logistics?.target ?? null,
           components:data.components.map(c => ({name:c.name, version:c.target === "Keep" ? c.installed : c.target}))},
-          data.changes ? `Installed or repaired ${data.changes} files.` : "Verified all managed files.",data.backup);
+          data.removals?.length ? "Retired to backup: " + data.removals.map(r => r.id).join(", ") : data.changes ? `Installed or repaired ${data.changes} files.` : "Verified all managed files.",data.backup);
       } catch {
         setError("The files are ready, but Manager could not save the library or activity. Check free space and add this folder again.");
       }
@@ -173,6 +174,7 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
   }
   if (done) return <>
     <p role="status">{done.changes ? "Installation complete." : "All managed files are current."}</p>
+    {!!done.removals?.length && <p>Moved to backup: {done.removals.map(r => r.id).join(", ")}</p>}
     {error && <div role="alert" className="notice error">{error}</div>}
     <p>Start the game with SMAPI</p><code>{done.launcher}</code>
     {done.launcher.endsWith(".exe") && <><p>For Steam, use this launch option</p><code>"{done.launcher}" %command%</code></>}
@@ -193,8 +195,13 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
     {review && !linking && review.writeBytes !== undefined && <p>{bytes(review.writeBytes)} of file changes{review.freeBytes != null && " · " + bytes(review.freeBytes) + " available"}. Allow extra space for backups.</p>}
     {review && <><p>Stable release · {review.version}</p><ul className="farmReview">{review.components.map(c => <li key={c.name}><span>{c.name}</span>
       <span>{c.installed ?? "Missing"}{c.target !== "Keep" && c.installed !== c.target ? " → " + c.target : ""}{c.changes && c.installed === c.target ? " · Repair" : ""}</span></li>)}</ul>
+      {!!review.removals?.length && <div className="notice">
+        <strong>{linking ? "Retired mods (no changes while linking)" : "Remove from Mods and back up with settings"}</strong>
+        <ul>{review.removals.map(r => <li key={r.folder}>{r.id} {r.version} ({r.files} files)<code>{r.folder}</code></li>)}</ul>
+      </div>}
       <p>{linking && review.changes ? "Some files need attention. Review changes from your library when you’re ready." : review.changes ? `${review.changes} files will change. Replaced files are backed up outside Mods.` : "All managed files match this release."}</p>
-      <p className="muted">The Penny patch handles portraits and sprites. OhoDavi’s Penny option stays disabled.</p></>}
+      {["OhoDavi portraits","Penny portraits & sprites"].every(name => review.components.some(c => c.name === name)) &&
+        <p className="muted">The Penny patch handles portraits and sprites. OhoDavi’s Penny option stays disabled.</p>}</>}
     {pending && <p role="status">{pending}</p>}
     <div className="dialogActions"><button className="textButton" disabled={!!pending} onClick={() => { if (review) { setReview(undefined); setError(""); } else back(); }}>{initial && !review ? "Cancel" : "Back"}</button>
       <button className="primary" disabled={busy || !!pending || !paths.root || !!(linking && initial && rootKey(initial.root)===rootKey(paths.root))} onClick={() => void run()}>

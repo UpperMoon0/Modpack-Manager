@@ -40,7 +40,7 @@ export function Filters({game,onGame,search,onSearch}:{game:Game|"all";onGame:(g
   <label className="quickSearch"><Icon name="search"/><input aria-label="Search packs" type="search" placeholder="Search packs" value={search} onChange={e=>onSearch(e.target.value)}/></label>
  </div>;
 }
-export interface Job {game:Game;root:string;version:string;reviewed?:PatchPlan;fingerprint?:string;count:number;notes?:string[]}
+export interface Job {game:Game;root:string;version:string;reviewed?:PatchPlan;fingerprint?:string;count:number;notes?:string[];removals?:string[]}
 export function Progress({progress,started}:{progress:PatchProgress|null;started:number}){
  const [now,setNow]=useState(Date.now);
  useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return ()=>clearInterval(timer);},[]);
