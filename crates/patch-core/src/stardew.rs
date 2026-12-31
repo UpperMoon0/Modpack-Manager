@@ -625,6 +625,54 @@ fn installed_path(rel: &Path, folders: &BTreeMap<PathBuf, PathBuf>) -> PathBuf {
     rel.to_owned()
 }
 
+// On case-sensitive disks SMAPI can still resolve assets case-insensitively.
+// Refuse aliases before staging; never create a second spelling and let
+// enumeration order decide which config, content file or manifest loads.
+#[derive(Default)]
+struct SpellingIndex(BTreeMap<PathBuf, BTreeMap<String, Vec<std::ffi::OsString>>>);
+impl SpellingIndex {
+    fn check(&mut self, root: &Path, rel: &Path) -> Result<()> {
+        if !rel.starts_with("Mods") {
+            return Ok(());
+        }
+        let mut parent = root.to_path_buf();
+        for part in rel.iter() {
+            let entries = match self.0.entry(parent.clone()) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    let mut names = BTreeMap::<String, Vec<_>>::new();
+                    if parent.try_exists()? {
+                        for member in fs::read_dir(&parent)? {
+                            let name = member?.file_name();
+                            names
+                                .entry(name.to_string_lossy().to_lowercase())
+                                .or_default()
+                                .push(name);
+                        }
+                    }
+                    e.insert(names)
+                }
+            };
+            let key = part.to_string_lossy().to_lowercase();
+            let path = parent.join(part);
+            if let Some(names) = entries.get(&key) {
+                ensure!(
+                    names.len() == 1
+                        && (names[0] == part || same_folder(&path, &parent.join(&names[0]))),
+                    "Ambiguous letter casing for {}. Check names in {} before repairing.",
+                    path.display(),
+                    parent.display()
+                );
+            } else {
+                // Also reserve planned names for the rest of this review.
+                entries.insert(key, vec![part.to_owned()]);
+            }
+            parent = path;
+        }
+        Ok(())
+    }
+}
+
 fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     validate(root)?;
     let installed = platform::loader_version(root)?;
@@ -640,6 +688,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         require_runtime_files(root)?;
     }
     let folders = installed_folders(root, pack, install_loader)?;
+    let mut spellings = SpellingIndex::default();
 
     let mut components = vec![Component {
         name: "SMAPI".into(),
@@ -654,7 +703,9 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     for (i, (folder, id, name)) in pack.mods().enumerate() {
         let target = pack.versions[i + 1].as_str();
         let canonical = Path::new("Mods").join(folder).join("manifest.json");
-        let path = checked(root, &installed_path(&canonical, &folders))?;
+        let rel = installed_path(&canonical, &folders);
+        let path = checked(root, &rel)?;
+        spellings.check(root, &rel)?;
         let installed = if path.exists() {
             let current = manifest(&path)?;
             ensure!(
@@ -694,6 +745,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     for (canonical, mut bytes) in payload(install_loader, root, pack)? {
         let rel = installed_path(&canonical, &folders);
         let path = checked(root, &rel)?;
+        spellings.check(root, &rel)?;
         let previous = if path.exists() {
             ensure!(
                 path.is_file() && path.metadata()?.len() <= 64000000,
@@ -1217,6 +1269,53 @@ mod tests {
         assert!(plan(root, &pack).is_err());
         assert!(apply(root, &review.fingerprint, &pack).is_err());
         assert!(!root.join("Mods/ChangeFarmCaves").exists());
+    }
+
+    #[test]
+    fn case_variant_manifest_never_hides_an_unrelated_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let review = plan(root, &pack).unwrap();
+        let dir = root.join("Mods/ChangeFarmCaves");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("Manifest.json"),
+            br#"{"UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("config.json"), b"keep me").unwrap();
+        assert!(plan(root, &pack).is_err());
+        assert!(apply(root, &review.fingerprint, &pack).is_err());
+        assert_eq!(fs::read(dir.join("config.json")).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn nested_payload_aliases_follow_disk_semantics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let review = plan(root, &pack).unwrap();
+        fs::rename(dir.join("config.json"), dir.join("TempName")).unwrap();
+        fs::rename(dir.join("TempName"), dir.join("Config.json")).unwrap();
+        fs::create_dir(dir.join("Assets")).unwrap();
+        let nested = dir.strip_prefix(root).unwrap().join("assets/skin.png");
+        assert_eq!(
+            SpellingIndex::default().check(root, &nested).is_ok(),
+            dir.join("assets").exists()
+        );
+        if !dir.join("config.json").exists() {
+            assert!(plan(root, &pack).is_err());
+            assert!(apply(root, &review.fingerprint, &pack).is_err());
+            assert!(!dir.join("config.json").exists());
+        } else {
+            apply(root, &review.fingerprint, &pack).unwrap();
+        }
+        assert_eq!(
+            fs::read(dir.join("Config.json")).unwrap(),
+            br#"{"custom":true}"#
+        );
     }
 
     #[test]

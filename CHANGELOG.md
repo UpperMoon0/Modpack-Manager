@@ -2,12 +2,9 @@
 
 See [GitHub Releases](https://github.com/UpperMoon0/Modpack-Manager/releases) for the full release history and downloadable files. For current installation instructions, start with the [user guide](README.md).
 
-## Unreleased
+## 2.0.5
 
 - Check that SMAPI can find nested Stardew mods before repairing them. Ignore disabled copies, recognize deeply nested installs and prevent repairs from hiding another mod.
-
-## 2.0.4
-
 - Repair Stardew mods installed in custom or nested folders without duplicating them or discarding local settings.
 
 ## 2.0.3
