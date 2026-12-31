@@ -267,12 +267,45 @@ struct Manifest {
     #[serde(rename = "Version")]
     version: String,
 }
+// SMAPI uses BOM-aware .NET text reading, including Windows PowerShell's
+// UTF-16LE default. Only local manifests use this compatibility path.
+fn manifest_text(raw: &[u8]) -> Result<String> {
+    match raw {
+        [0xff, 0xfe, 0, 0, rest @ ..] | [0, 0, 0xfe, 0xff, rest @ ..] => {
+            ensure!(rest.len() % 4 == 0, "Truncated UTF-32 manifest");
+            rest.chunks_exact(4)
+                .map(|chunk| {
+                    let word = chunk.try_into()?;
+                    let n = if raw[0] == 0xff {
+                        u32::from_le_bytes(word)
+                    } else {
+                        u32::from_be_bytes(word)
+                    };
+                    char::from_u32(n).context("Invalid UTF-32 manifest")
+                })
+                .collect()
+        }
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            ensure!(rest.len() % 2 == 0, "Truncated UTF-16 manifest");
+            let words = rest.chunks_exact(2).map(|chunk| {
+                let word = [chunk[0], chunk[1]];
+                if raw[0] == 0xff {
+                    u16::from_le_bytes(word)
+                } else {
+                    u16::from_be_bytes(word)
+                }
+            });
+            Ok(char::decode_utf16(words).collect::<Result<String, _>>()?)
+        }
+        _ => Ok(std::str::from_utf8(raw)?.to_owned()),
+    }
+}
 fn manifest(path: &Path) -> Result<Manifest> {
     ensure!(
         fs::metadata(path)?.len() < 1024 * 1024,
         "Oversized mod manifest"
     );
-    let text = fs::read_to_string(path)?;
+    let text = manifest_text(&fs::read(path)?)?;
     // The SMAPI JSON reader binds fields case-insensitively and trims IDs.
     // Preserve field order for repeated spellings. Keep pack verification
     // strict: this compatibility parser is for local installs only.
@@ -381,6 +414,70 @@ fn ignored_entry(name: &std::ffi::OsStr) -> bool {
         .any(|ignored| name.eq_ignore_ascii_case(ignored))
 }
 
+fn ignored_file(path: &Path) -> bool {
+    // FileInfo.Extension considers only the last suffix (.gz for .tar.gz).
+    path.extension().is_some_and(|ext| {
+        [
+            "doc", "docx", "md", "rtf", "txt", "bmp", "gif", "ico", "jpeg", "jpg", "png", "psd",
+            "tif", "xcf", "rar", "zip", "7z", "tar", "backup", "bak", "old", "url", "lnk",
+        ]
+        .iter()
+        .any(|x| ext.eq_ignore_ascii_case(x))
+    })
+}
+
+// Keep looking for misplaced manifests behind blocked wrappers to explain
+// those installs, but never descend into links. A link hiding a potential
+// active mod is ambiguous; an unrelated link in a mod's assets is not.
+fn local_manifests(mods: &Path) -> Result<Vec<PathBuf>> {
+    let mut paths = Vec::new();
+    let mut pending = vec![(mods.to_owned(), true)];
+    while let Some((dir, reachable)) = pending.pop() {
+        let mut children = Vec::new();
+        let mut blocked = false;
+        let mut links = Vec::new();
+        for item in fs::read_dir(&dir)? {
+            let item = item?;
+            if ignored_entry(&item.file_name()) {
+                continue;
+            }
+            let path = item.path();
+            let kind = item.file_type()?;
+            #[cfg(windows)]
+            let linked = {
+                use std::os::windows::fs::MetadataExt;
+                item.metadata()?.file_attributes() & 0x400 != 0
+            };
+            #[cfg(not(windows))]
+            let linked = kind.is_symlink();
+            if kind.is_dir() || linked && path.is_dir() {
+                if linked {
+                    links.push(path);
+                } else {
+                    children.push(path);
+                }
+                continue;
+            }
+            if !ignored_file(&path) {
+                blocked = true;
+            }
+            if item.file_name().eq_ignore_ascii_case("manifest.json") {
+                if !linked || reachable {
+                    paths.push(path);
+                }
+            }
+        }
+        let search = reachable && (dir == mods || !blocked);
+        if search {
+            if let Some(link) = links.first() {
+                anyhow::bail!("Cannot identify mods behind linked folder {}. Use a regular mod folder instead.",link.display());
+            }
+        }
+        pending.extend(children.into_iter().map(|p| (p, search)));
+    }
+    Ok(paths)
+}
+
 fn ensure_discoverable(mods: &Path, target: &Path) -> Result<()> {
     for parent in target.ancestors().skip(1).take_while(|p| *p != mods) {
         for item in fs::read_dir(parent)? {
@@ -388,17 +485,8 @@ fn ensure_discoverable(mods: &Path, target: &Path) -> Result<()> {
             if file.file_type()?.is_dir() || ignored_entry(&file.file_name()) {
                 continue;
             }
-            // FileInfo.Extension considers only the last suffix (.gz for .tar.gz).
             let path = file.path();
-            let ignored = path.extension().is_some_and(|ext| {
-                [
-                    "doc", "docx", "md", "rtf", "txt", "bmp", "gif", "ico", "jpeg", "jpg", "png",
-                    "psd", "tif", "xcf", "rar", "zip", "7z", "tar", "backup", "bak", "old", "url",
-                    "lnk",
-                ]
-                .iter()
-                .any(|x| ext.eq_ignore_ascii_case(x))
-            });
+            let ignored = ignored_file(&path);
             ensure!(
                 ignored,
                 "SMAPI won't load {} because {} blocks scanning. Move the mod to its own folder directly under Mods.",
@@ -423,31 +511,8 @@ fn installed_folders(
     let mut all = Vec::new();
     if mods.exists() {
         ensure!(mods.is_dir(), "Mods must be a directory");
-        for item in walkdir::WalkDir::new(&mods)
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !ignored_entry(e.file_name()))
-        {
-            let entry = item?;
-            // WalkDir skips symlink targets, while SMAPI can discover
-            // installations through them. Never follow a linked directory.
-            ensure!(
-                !entry.path_is_symlink(),
-                "Refusing link {}",
-                entry.path().display()
-            );
-            #[cfg(windows)]
-            if entry.file_type().is_dir() {
-                use std::os::windows::fs::MetadataExt;
-                ensure!(
-                    entry.metadata()?.file_attributes() & 0x400 == 0,
-                    "Refusing reparse point {}",
-                    entry.path().display()
-                );
-            }
-            if !entry.file_name().eq_ignore_ascii_case("manifest.json") {
-                continue;
-            }
-            let path = checked(root, entry.path().strip_prefix(root)?)?;
+        for candidate in local_manifests(&mods)? {
+            let path = checked(root, candidate.strip_prefix(root)?)?;
             let dir = path.parent().context("Missing mod folder")?;
             if dir != mods {
                 all.push(dir.to_owned());
@@ -1043,6 +1108,41 @@ mod tests {
         }
         assert!(plan(root, &pack).is_err());
         assert!(!root.join("Mods/ChangeFarmCaves").exists());
+        // Once its parent is an unrelated mod, the same link is an
+        // asset, not an installation that SMAPI will search.
+        fs::write(
+            dir.parent().unwrap().join("manifest.json"),
+            br#"{"UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert!(review.components[1].installed.is_none());
+    }
+
+    #[test]
+    fn utf16_and_utf32_installations_are_not_duplicated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let path = dir.join("manifest.json");
+        let text = format!("\u{feff}{}", fs::read_to_string(&path).unwrap());
+        for bytes in [
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+            text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            text.chars()
+                .flat_map(|x| (x as u32).to_le_bytes())
+                .collect(),
+            text.chars()
+                .flat_map(|x| (x as u32).to_be_bytes())
+                .collect(),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            let review = plan(root, &pack).unwrap();
+            assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        }
     }
 
     #[test]
