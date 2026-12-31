@@ -74,4 +74,11 @@ For a new bundled mod declare `id`, `version`, `folder`, `name` and `source` set
 `local`. Include its files under `Mods/<folder>/` in the broker archive and its
 checksum index. The ID and version must match the manifest. Use a unique folder
 and display name. The loader and Simple Logistics retain their dedicated source
-checks. Omitting a mod stops managing it and leaves its installed files in place.
+checks. Schemas 1 and 2 remain install-only. Schema 3 requires a cumulative `managedHistory` list. A record contains
+`id`, `version` and `treeSha256`. Hash sorted UTF-8 paths relative to the mod
+root (forward slashes), each followed by one NUL and the file's lowercase
+SHA-256 hex. Exclude only root config.json (ASCII case insensitive). Keep old
+records when updating the pack so skipped releases work without a local receipt.
+Active IDs take precedence. An omitted ID is retired only if present in history;
+no remote filesystem paths are accepted. The local review fingerprint includes
+settings and the actual folder. Disabled copies are not managed.

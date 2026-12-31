@@ -1,5 +1,5 @@
 //! Stage complete files, then replace only the versions that were reviewed.
-use super::{checked, hash};
+use super::{checked, hash, Removal};
 use anyhow::{bail, ensure, Context, Result};
 use std::{
     collections::BTreeMap,
@@ -91,7 +91,12 @@ fn undo(root: &Path, backup: &Path, rel: &Path, change: &Change, installed: bool
     Ok(())
 }
 
-pub(super) fn commit(root: &Path, changes: Changes, manager: &Path) -> Result<PathBuf> {
+pub(super) fn commit(
+    root: &Path,
+    changes: Changes,
+    manager: &Path,
+    removals: &[Removal],
+) -> Result<PathBuf> {
     let staging = tempfile::Builder::new()
         .prefix("stage-")
         .tempdir_in(manager)?;
@@ -113,7 +118,22 @@ pub(super) fn commit(root: &Path, changes: Changes, manager: &Path) -> Result<Pa
         .tempdir_in(manager)?
         .keep();
     let mut applied = Vec::new();
+    let mut moved = Vec::new();
     let result: Result<()> = (|| {
+        // Move the exact reviewed directory as a unit. Never recursively
+        // delete a player directory or trust a remote path. Roll these back
+        // along with replacements if any later operation fails.
+        for removal in removals {
+            removal.verify(root)?;
+            let src = checked(root, &removal.folder)?;
+            let dst = checked(&backup, &removal.folder)?;
+            fs::create_dir_all(dst.parent().context("Missing backup parent")?)?;
+            verify(&dst, None)?;
+            fs::rename(&src, &dst)
+                .with_context(|| format!("Close Stardew Valley before removing {}", removal.id))?;
+            moved.push(removal);
+            removal.verify(&backup)?;
+        }
         for (rel, change, staged) in pending {
             let dest = checked(root, rel)?;
             fs::create_dir_all(dest.parent().unwrap())?;
@@ -150,6 +170,15 @@ pub(super) fn commit(root: &Path, changes: Changes, manager: &Path) -> Result<Pa
             if undo(root, &backup, rel, change, installed).is_err() {
                 failed = true;
             }
+        }
+        for removal in moved.into_iter().rev() {
+            let restore = || -> Result<()> {
+                let dest = checked(root, &removal.folder)?;
+                verify(&dest, None)?;
+                fs::rename(checked(&backup, &removal.folder)?, dest)?;
+                Ok(())
+            };
+            failed |= restore().is_err();
         }
         if failed {
             bail!(
@@ -203,7 +232,7 @@ mod tests {
                 );
             }
             fs::write(root.join("b"), b"user edit").unwrap();
-            assert!(commit(root, changes, root).is_err());
+            assert!(commit(root, changes, root, &[]).is_err());
             assert_eq!(fs::read(root.join("a")).unwrap(), b"old");
             assert_eq!(fs::read(root.join("b")).unwrap(), b"user edit");
         }
@@ -225,7 +254,7 @@ mod tests {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
             let check = || change(Path::new(name), &path, Some(b"same"), b"same".to_vec()).unwrap();
             let changes = Changes::from([(name.into(), check().unwrap())]);
-            commit(root, changes, root).unwrap();
+            commit(root, changes, root, &[]).unwrap();
             assert_ne!(path.metadata().unwrap().permissions().mode() & 0o100, 0);
             assert!(check().is_none());
         }

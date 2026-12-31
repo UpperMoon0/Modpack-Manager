@@ -255,7 +255,7 @@ describe("Stardew packs", () => {
   const result={version:"1.6.15-nstut.1",components:[
     {name:"SMAPI", installed:null,target:"4.5.2", changes:4},
     {name:"Simple Logistics", installed:"0.9.2",target:"0.10.0",changes:2}
-  ], changes:6, fingerprint:"checked-files", launcher:root+"/StardewModdingAPI.exe", backup:root+"/.modpack-manager/test"};
+  ], removals:[{id:"Old.Author",version:"1.2.0",folder:"Mods/Nested/Retired",files:2}], changes:8, fingerprint:"checked-files", launcher:root+"/StardewModdingAPI.exe", backup:root+"/.modpack-manager/test"};
   mocks.invoke.mockResolvedValue("1.6.15-nstut.2").mockResolvedValueOnce(root).mockResolvedValueOnce(result).mockResolvedValueOnce(result);
   localStorage.setItem(PACKS_KEY,JSON.stringify([{root:"D:/Minecraft"}]));
   const app=render(<App />);
@@ -265,9 +265,12 @@ describe("Stardew packs", () => {
   await screen.findByText(root);
   fireEvent.click(screen.getByRole("button",{name:"Review pack"}));
   await screen.findByText("Simple Logistics");
+  expect(screen.getByText("Mods/Nested/Retired")).toBeTruthy();
+  expect(screen.getByText(/Remove from Mods and back up/)).toBeTruthy();
   expect(mocks.invoke).toHaveBeenLastCalledWith("stardew_pack",{root,expected:null});
   fireEvent.click(screen.getByRole("button",{name:"Install pack"}));
   await screen.findByText("Installation complete.");
+  expect(screen.getByText("Moved to backup: Old.Author")).toBeTruthy();
   expect(mocks.invoke).toHaveBeenNthCalledWith(3,"stardew_pack",{root,expected:"checked-files"});
   fireEvent.click(screen.getByRole("button",{name:"View library"}));
   app.unmount();

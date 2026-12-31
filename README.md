@@ -37,7 +37,7 @@ An existing TFG folder normally contains `mods`, `config` and `kubejs`. Select t
 
 ### Stardew Valley · Portraits & Logistics
 
-Choose the folder containing `Stardew Valley.dll`. Manager checks the game and SMAPI, then compares your installed mods with the current stable pack. New mods appear in the review automatically. Manager leaves unrelated mods in place. You can review missing or outdated components after linking an existing game.
+Choose the folder containing `Stardew Valley.dll`. Manager checks the game and SMAPI, then compares your installed mods with the current stable pack. New mods appear in the review automatically. Manager lists retired pack mods before you apply an update. Matching folders and settings move to the backup outside Mods. If a retired copy differs from a known build, move it outside Mods for review and check again. Manager leaves unrelated mods in place. You can review missing or outdated components after linking an existing game.
 
 Manager recognizes a single installed copy by its SMAPI ID even in a custom folder. For example, `Mods/Change Farm Caves 1.1.0/ChangeFarmCaves/manifest.json` works if the outer folder is just a container. If that outer folder also holds a DLL or config file, SMAPI stops there. Move the inner mod folder directly under `Mods`, keeping its settings, then check again. Disabled folders starting with a dot are not active installations.
 
