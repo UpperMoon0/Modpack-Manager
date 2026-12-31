@@ -2,30 +2,30 @@
   "notes": "Modpack Manager signed desktop update",
   "platforms": {
     "linux-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaVZhcGFkeTNsMzFxbnViZS9GQ3M2c2J4ditiSTRkcFpTZlpQSGd6TWU0VTVTdlFCZEtFdVRyUG0vaDV5Q2VwNGRqTUx5WGxRaTg4bnoyL3pQdnRZeXdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA4NzI3CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC41X2FtZDY0LkFwcEltYWdlCXZlcnNpb246Mi4wLjUKT29iK0lkc0UvVlh4bUY0OTViRHd3QWNrZDVMazFVMzI0Y2JpVjFPTDViNUdsN1c0L29Kbk84V2dHUWRUZjZUd1dVVUkzaFc2VUpFN0FuZG51ZHdYRFE9PQo=",
-      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.5/Modpack.Manager_2.0.5_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaWI0NjI5eklMeEZLZEd5OHMxT1F3T2FXRUdBWlg2U2hoR0ZTWVI1bzlWbGdHN3gyaTFHR3dEcTBjMlBzM3RwYmN1b2UxSmNheTh0b2ZpT3NmVGQyZ1FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMzAzCWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC42X2FtZDY0LkFwcEltYWdlCXZlcnNpb246Mi4wLjYKc3NLeFgyODdWNHkyMi9iV1p6ZW4ydFFzSU15UE1FbGp2MThOdWQwT2NxOTNFZ292ZHJ0SEhLeDdXYUdOY25aNUtRZWhPSlZydlVQVW5pZ21yaitxQWc9PQo=",
+      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.6/Modpack.Manager_2.0.6_amd64.AppImage"
     },
     "linux-x86_64-appimage": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaVZhcGFkeTNsMzFxbnViZS9GQ3M2c2J4ditiSTRkcFpTZlpQSGd6TWU0VTVTdlFCZEtFdVRyUG0vaDV5Q2VwNGRqTUx5WGxRaTg4bnoyL3pQdnRZeXdRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA4NzI3CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC41X2FtZDY0LkFwcEltYWdlCXZlcnNpb246Mi4wLjUKT29iK0lkc0UvVlh4bUY0OTViRHd3QWNrZDVMazFVMzI0Y2JpVjFPTDViNUdsN1c0L29Kbk84V2dHUWRUZjZUd1dVVUkzaFc2VUpFN0FuZG51ZHdYRFE9PQo=",
-      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.5/Modpack.Manager_2.0.5_amd64.AppImage"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaWI0NjI5eklMeEZLZEd5OHMxT1F3T2FXRUdBWlg2U2hoR0ZTWVI1bzlWbGdHN3gyaTFHR3dEcTBjMlBzM3RwYmN1b2UxSmNheTh0b2ZpT3NmVGQyZ1FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMzAzCWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC42X2FtZDY0LkFwcEltYWdlCXZlcnNpb246Mi4wLjYKc3NLeFgyODdWNHkyMi9iV1p6ZW4ydFFzSU15UE1FbGp2MThOdWQwT2NxOTNFZ292ZHJ0SEhLeDdXYUdOY25aNUtRZWhPSlZydlVQVW5pZ21yaitxQWc9PQo=",
+      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.6/Modpack.Manager_2.0.6_amd64.AppImage"
     },
     "linux-x86_64-deb": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaVhhaWRHQzdkQ2RobHBMM00vUlplOSt5d2U3TkNkYWppR2dDNkNkOXZwRzRzQ0VDeWVMb1U5SDRXREpzT2xtNTF4Z1J3K0xFUkdOV1hORWdxRkhOa0FFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA4NzI4CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC41X2FtZDY0LmRlYgl2ZXJzaW9uOjIuMC41CjIvakwwdmwyZkNVcFdVeWl4MW5IMGlhRDg0SGF5ZWlYVXQwQXRYaGN0WXBkbkltSVFxUExjeDI5VzQzZXpaRFRXc2JXQXdKdlVoencwQi9JcWJ4V0FnPT0K",
-      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.5/Modpack.Manager_2.0.5_amd64.deb"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaWVaWjBIcDlYMzI1NFVEZmt6TCtSWnpIR3ZaS2loWUFoeW9adE9JT25DQjhDVVVVNkgyWC9LK21SR0JrSWFNTk1DR3F1TjBIWVJLRjNNVTVSVlgxRXdNPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMzAzCWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC42X2FtZDY0LmRlYgl2ZXJzaW9uOjIuMC42Cmx0ci9EVXJ2eURDRE43TXRESEkwejhPYXAyK1ZTdWI4YUVHRXJpaEZuMmhkMW5tdVQyL1VNeDU2bDVDK1N4d0E5Mk5XTTBvUDBtTE5EVTBXS0JmS0JnPT0K",
+      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.6/Modpack.Manager_2.0.6_amd64.deb"
     },
     "windows-x86_64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaWY5RWhudzh1S2xhLy9xT2ZtRTljQWQyL09MMVhSSUw3eFFtV2d1ZkhwM1g4K1d4VzIrOVZ1R1hmSGZmeGVMNnVvQnVVTkVXZzNmZWQzR1ozeUNVbEF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA4NzI5CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC41X3g2NF9lbi1VUy5tc2kJdmVyc2lvbjoyLjAuNQp5SlhzTGtneGZyVXc1dTZaWitHaCtnZEo4VnRLTGdzMW5jTHB3am9IeFRHRzBoUVArQnJ2WmNSWkVuRkJkTnZDRFF1NVpwWGYzRjlTemw3blN3c2ZDQT09Cg==",
-      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.5/Modpack.Manager_2.0.5_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaVluUjdMeTBDL0lKUzBhN0VLTGRLWkxoYnFFL2YrQWFZS1U2cXBxQXVMdlhrbVlaU2sydW50U2x6M0JUVlZ1UkE2clowMUV6Zkx0MFF3Q0UwWlc3K3cwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMzA0CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC42X3g2NF9lbi1VUy5tc2kJdmVyc2lvbjoyLjAuNgo2Znk0bnVuMGhSa0ZoRm1nUXo4TllhQVRwSzkxUGVsMWhEeGkwb2N1ZXU3bVpLRE9Ca09GMm9zc1VLMTcvM2JqRHU5TytyajZFVStMOVJNQ2JGREVCdz09Cg==",
+      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.6/Modpack.Manager_2.0.6_x64_en-US.msi"
     },
     "windows-x86_64-msi": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaWY5RWhudzh1S2xhLy9xT2ZtRTljQWQyL09MMVhSSUw3eFFtV2d1ZkhwM1g4K1d4VzIrOVZ1R1hmSGZmeGVMNnVvQnVVTkVXZzNmZWQzR1ozeUNVbEF3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA4NzI5CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC41X3g2NF9lbi1VUy5tc2kJdmVyc2lvbjoyLjAuNQp5SlhzTGtneGZyVXc1dTZaWitHaCtnZEo4VnRLTGdzMW5jTHB3am9IeFRHRzBoUVArQnJ2WmNSWkVuRkJkTnZDRFF1NVpwWGYzRjlTemw3blN3c2ZDQT09Cg==",
-      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.5/Modpack.Manager_2.0.5_x64_en-US.msi"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaVluUjdMeTBDL0lKUzBhN0VLTGRLWkxoYnFFL2YrQWFZS1U2cXBxQXVMdlhrbVlaU2sydW50U2x6M0JUVlZ1UkE2clowMUV6Zkx0MFF3Q0UwWlc3K3cwPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMzA0CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC42X3g2NF9lbi1VUy5tc2kJdmVyc2lvbjoyLjAuNgo2Znk0bnVuMGhSa0ZoRm1nUXo4TllhQVRwSzkxUGVsMWhEeGkwb2N1ZXU3bVpLRE9Ca09GMm9zc1VLMTcvM2JqRHU5TytyajZFVStMOVJNQ2JGREVCdz09Cg==",
+      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.6/Modpack.Manager_2.0.6_x64_en-US.msi"
     },
     "windows-x86_64-nsis": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaVN3QlVOdW1FaGxFem1KQysyVE1uWVdJTHJiTldNaDRuVjBrMGxWeGhxWWpoU1hlNGhWVE5xT2lVTnl6cThOcm9ybndNbWNpQ0VSbzVuNXlPYm5sZXdJPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzA4NzI4CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC41X3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuNQpTT3FDQ1dLc2tOR0pSWE5OQ3ZRcDNlV3REZk9JRStlVE9zVlFPTEtId25UQUpJWWtMWmZ2N1krM1hrYnNpT082c1JYdUgxWTI5djQyUUcvY1Z5MldCdz09Cg==",
-      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.5/Modpack.Manager_2.0.5_x64-setup.exe"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTSG9LN1JKU0NWaVZ3MDlzMlVCQ3lvRWhsaDZTbUxBUzVuUGpiR3VTV1dobW5saHd6RVlUY0l2WkhZNjZrMEFIUXRSdGRFZ3h5V3FzdzhBUTltS0dsTXgzYzdNSHNtdWdvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzIzMzA0CWZpbGU6TW9kcGFjay5NYW5hZ2VyXzIuMC42X3g2NC1zZXR1cC5leGUJdmVyc2lvbjoyLjAuNgoxa21zWmRHc2hXQXhuNDFvSzY5Z3BrR1FodWsvY0Q1cVFlT2k2d0hwT0VoSlZ2T2lsOERFRUdwd1RnT04wT1VLMHZBTVpZdjdNR0ZBWlZYL2Uzek1Edz09Cg==",
+      "url": "https://github.com/UpperMoon0/Modpack-Manager/releases/download/v2.0.6/Modpack.Manager_2.0.6_x64-setup.exe"
     }
   },
-  "pub_date": "2026-12-31T09:18:49.530045Z",
-  "version": "2.0.5"
+  "pub_date": "2026-12-31T13:21:45.094749Z",
+  "version": "2.0.6"
 }
