@@ -39,6 +39,8 @@ An existing TFG folder normally contains `mods`, `config` and `kubejs`. Select t
 
 Choose the folder containing `Stardew Valley.dll`. Manager checks the game and SMAPI, then compares your installed mods with the current stable pack. New mods appear in the review automatically. Manager leaves unrelated mods in place. You can review missing or outdated components after linking an existing game.
 
+Manager recognizes a single installed copy by its SMAPI ID even in a custom folder. For example, `Mods/Change Farm Caves 1.1.0/ChangeFarmCaves/manifest.json` works if the outer folder is just a container. If that outer folder also holds a DLL or config file, SMAPI stops there. Move the inner mod folder directly under `Mods`, keeping its settings, then check again. Disabled folders starting with a dot are not active installations.
+
 Manager enables OhoDavi and disables its built-in Penny option so the separate portrait override can load. Use **Play** to start SMAPI. Windows users can copy the Steam launch option shown after setup. Manager leaves Steam settings unchanged. On Linux, setup supports the native Steam launcher. For an unrecognized custom launcher, install SMAPI with its official installer first.
 
 ## Update, repair and recover

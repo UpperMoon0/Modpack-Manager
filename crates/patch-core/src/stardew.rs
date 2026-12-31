@@ -330,6 +330,51 @@ fn overlapping_folders(a: &Path, b: &Path) -> bool {
         || b.ancestors().any(|parent| same_folder(parent, a))
 }
 
+// Mirror SMAPI.Toolkit 4.5.2 ModScanner.GetModFolders, IsModSearchFolder
+// and IsRelevant. A wrapper with a non-ignored file stops recursive scanning.
+// Mods itself is always a search root, regardless of loose files there.
+fn ignored_entry(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().starts_with('.')
+        || [
+            "__folder_managed_by_vortex",
+            "__MACOSX",
+            "mcs",
+            "desktop.ini",
+            "Thumbs.db",
+        ]
+        .iter()
+        .any(|ignored| name.eq_ignore_ascii_case(ignored))
+}
+
+fn ensure_discoverable(mods: &Path, target: &Path) -> Result<()> {
+    for parent in target.ancestors().skip(1).take_while(|p| *p != mods) {
+        for item in fs::read_dir(parent)? {
+            let file = item?;
+            if file.file_type()?.is_dir() || ignored_entry(&file.file_name()) {
+                continue;
+            }
+            // FileInfo.Extension considers only the last suffix (.gz for .tar.gz).
+            let path = file.path();
+            let ignored = path.extension().is_some_and(|ext| {
+                [
+                    "doc", "docx", "md", "rtf", "txt", "bmp", "gif", "ico", "jpeg", "jpg", "png",
+                    "psd", "tif", "xcf", "rar", "zip", "7z", "tar", "backup", "bak", "old", "url",
+                    "lnk",
+                ]
+                .iter()
+                .any(|x| ext.eq_ignore_ascii_case(x))
+            });
+            ensure!(
+                ignored,
+                "SMAPI won't load {} because {} blocks scanning. Move the mod to its own folder directly under Mods.",
+                target.display(),
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 // A SMAPI UniqueID, not a manually chosen folder name, identifies a mod.
 // Update a single existing installation in place so configs and extra files
 // remain where the mod expects them. A true duplicate still needs intervention.
@@ -344,18 +389,19 @@ fn installed_folders(
     if mods.exists() {
         ensure!(mods.is_dir(), "Mods must be a directory");
         for item in walkdir::WalkDir::new(&mods)
-            .max_depth(12)
             .into_iter()
-            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
+            .filter_entry(|e| e.depth() == 0 || !ignored_entry(e.file_name()))
         {
             let entry = item?;
             if !entry.file_name().eq_ignore_ascii_case("manifest.json") {
                 continue;
             }
             let path = checked(root, entry.path().strip_prefix(root)?)?;
-            if let Ok(found) = manifest(&path) {
-                let dir = path.parent().context("Missing mod folder")?;
+            let dir = path.parent().context("Missing mod folder")?;
+            if dir != mods {
                 all.push(dir.to_owned());
+            }
+            if let Ok(found) = manifest(&path) {
                 for (folder, id, ..) in pack.mods() {
                     if found.id.eq_ignore_ascii_case(id) {
                         let expected = Path::new("Mods").join(folder);
@@ -391,17 +437,23 @@ fn installed_folders(
         let canonical = checked(root, &expected)?;
         let actual = folders.entry(expected.clone()).or_insert(expected);
         let target = checked(root, actual)?;
-        if !same_folder(&target, &canonical) {
-            // Disallow adopting into a parent/child of any other installed mod.
-            for other in &all {
-                if !same_folder(&target, other) {
-                    ensure!(
-                        !overlapping_folders(&target, other),
-                        "Overlapping mod folders at {}",
-                        target.display()
-                    );
-                }
+        ensure!(
+            !ignored_entry(folder.as_ref()),
+            "SMAPI ignores Mods/{folder}"
+        );
+        // Even a canonical install must not turn a collection into a single
+        // mod that hides an existing child from SMAPI.
+        for other in &all {
+            if !same_folder(&target, other) {
+                ensure!(
+                    !overlapping_folders(&target, other),
+                    "Overlapping mod folders at {}",
+                    target.display()
+                );
             }
+        }
+        if !same_folder(&target, &canonical) {
+            ensure_discoverable(&mods, &target)?;
             // Never repurpose another managed mod's intended destination.
             for (other, ..) in pack.mods() {
                 let reserved = mods.join(other);
@@ -868,6 +920,93 @@ mod tests {
         fs::write(dir.join("config.json"), br#"{"custom":true}"#).unwrap();
         fs::write(dir.join("unmanaged.json"), b"player data").unwrap();
         dir
+    }
+
+    #[test]
+    fn wrapper_with_load_blocking_file_never_receives_a_repair() {
+        for name in ["config.json", "old.dll", "manifest.json", "package.tar.gz"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let pack = mod_fixture(root);
+            let dir = install_nested_fixture(root, "1.1.0");
+            let wrapper = dir.parent().unwrap();
+            fs::write(wrapper.join("README.TXT"), b"help").unwrap();
+            fs::write(wrapper.join("__folder_managed_by_vortex"), b"ok").unwrap();
+            let review = plan(root, &pack).unwrap();
+            fs::write(wrapper.join(name), b"leftover").unwrap();
+            assert!(plan(root, &pack).is_err(), "accepted {name}");
+            assert!(apply(root, &review.fingerprint, &pack).is_err());
+            assert_eq!(
+                fs::read(dir.join("ChangeFarmCaves.dll")).unwrap(),
+                b"old dll"
+            );
+        }
+    }
+
+    #[test]
+    fn ignored_folders_are_not_active_copies_or_repair_targets() {
+        for name in [
+            ".disabled",
+            "__MACOSX",
+            "mcs",
+            "__folder_managed_by_vortex",
+            "Thumbs.db",
+            "DESKTOP.INI",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let pack = mod_fixture(root);
+            let original = install_nested_fixture(root, "1.1.0");
+            let ignored = root.join("Mods").join(name);
+            fs::rename(original.parent().unwrap(), &ignored).unwrap();
+            let review = plan(root, &pack).unwrap();
+            assert!(review.components[1].installed.is_none(), "{name}");
+            apply(root, &review.fingerprint, &pack).unwrap();
+            assert_eq!(
+                fs::read(ignored.join("ChangeFarmCaves/ChangeFarmCaves.dll")).unwrap(),
+                b"old dll"
+            );
+            assert_eq!(
+                fs::read(root.join("Mods/ChangeFarmCaves/ChangeFarmCaves.dll")).unwrap(),
+                b"new dll"
+            );
+            assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        }
+    }
+
+    #[test]
+    fn canonical_install_must_not_hide_a_child_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let child = root.join("Mods/ChangeFarmCaves/OtherMod");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(
+            child.join("manifest.json"),
+            br#"{"UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(plan(root, &pack).is_err());
+        assert!(!root.join("Mods/ChangeFarmCaves/manifest.json").exists());
+    }
+
+    #[test]
+    fn discover_deep_install_instead_of_duplicating_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let original = install_nested_fixture(root, "1.1.0");
+        let deep = root.join("Mods/a/b/c/d/e/f/g/h/i/j/k/l/mod");
+        fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        fs::rename(original, &deep).unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(
+            fs::read(deep.join("ChangeFarmCaves.dll")).unwrap(),
+            b"new dll"
+        );
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
     }
 
     #[test]
