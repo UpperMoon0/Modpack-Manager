@@ -493,11 +493,31 @@ pub async fn resolve(root: &Path) -> Result<Pack> {
 }
 
 fn same_folder(actual: &Path, expected: &Path) -> bool {
-    #[cfg(windows)]
-    if actual != expected {
-        return matches!((actual.canonicalize(),expected.canonicalize()), (Ok(a),Ok(b)) if a==b);
+    if actual == expected {
+        return true;
     }
-    actual == expected
+    #[cfg(windows)]
+    {
+        matches!((actual.canonicalize(),expected.canonicalize()), (Ok(a),Ok(b)) if a==b)
+    }
+    #[cfg(unix)]
+    {
+        // Linux can host case-insensitive filesystems too (e.g. Windows-backed
+        // WSL mounts). realpath may preserve the spelling supplied by the caller.
+        // Only accept an existing alias, never links or two planned names.
+        use std::os::unix::fs::MetadataExt;
+        let (Ok(a), Ok(b)) = (actual.symlink_metadata(), expected.symlink_metadata()) else {
+            return false;
+        };
+        a.ino() != 0
+            && (a.dev(), a.ino()) == (b.dev(), b.ino())
+            && ((a.is_dir() && b.is_dir())
+                || (a.is_file() && b.is_file() && a.nlink() == 1 && b.nlink() == 1))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
 }
 
 fn overlapping_folders(a: &Path, b: &Path) -> bool {
@@ -1068,10 +1088,11 @@ mod tests {
         let actual = d.path().join("contentpatcher");
         let expected = d.path().join("ContentPatcher");
         fs::create_dir(&actual).unwrap();
-        assert_eq!(
-            same_folder(&actual, &expected),
-            cfg!(windows) && expected.exists()
-        );
+        assert_eq!(same_folder(&actual, &expected), expected.exists());
+        if !expected.exists() {
+            fs::create_dir(&expected).unwrap();
+            assert!(!same_folder(&actual, &expected));
+        }
         assert!(!same_folder(&actual, &d.path().join("Moved")));
     }
 
@@ -1557,6 +1578,25 @@ mod tests {
         assert!(plan(root, &pack).is_err());
         assert!(apply(root, &review.fingerprint, &pack).is_err());
         assert_eq!(fs::read(dir.join("config.json")).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn distinct_or_planned_payload_spellings_remain_ambiguous() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let upper = Path::new("Mods/Example/Assets");
+        let lower = Path::new("Mods/Example/assets");
+        let mut index = SpellingIndex::default();
+        index.check(root, upper).unwrap();
+        assert!(index.check(root, lower).is_err());
+
+        fs::create_dir_all(root.join(upper)).unwrap();
+        if !root.join(lower).exists() {
+            fs::create_dir(root.join(lower)).unwrap();
+            let mut index = SpellingIndex::default();
+            assert!(index.check(root, upper).is_err());
+            assert!(index.check(root, lower).is_err());
+        }
     }
 
     #[test]
