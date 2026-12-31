@@ -273,7 +273,42 @@ fn manifest(path: &Path) -> Result<Manifest> {
         "Oversized mod manifest"
     );
     let text = fs::read_to_string(path)?;
-    json5::from_str(text.trim_start_matches('\u{feff}'))
+    // The SMAPI JSON reader binds fields case-insensitively and trims IDs.
+    // Preserve field order for repeated spellings. Keep pack verification
+    // strict: this compatibility parser is for local installs only.
+    struct LocalManifest;
+    impl<'de> serde::de::Visitor<'de> for LocalManifest {
+        type Value = Manifest;
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a SMAPI manifest object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut fields: A,
+        ) -> Result<Manifest, A::Error> {
+            let mut id = String::new();
+            let mut version = String::new();
+            while let Some(key) = fields.next_key::<String>()? {
+                if key.eq_ignore_ascii_case("UniqueID") {
+                    id = fields.next_value::<String>()?.trim().to_owned();
+                } else if key.eq_ignore_ascii_case("Version") {
+                    // Unsupported versions (including legacy objects) still
+                    // identify the mod. Never silently install a second copy.
+                    version = fields
+                        .next_value::<Value>()?
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                } else {
+                    fields.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(Manifest { id, version })
+        }
+    }
+    let mut reader = json5::Deserializer::from_str(text.trim_start_matches('\u{feff}'))?;
+    serde::Deserializer::deserialize_map(&mut reader, LocalManifest)
         .with_context(|| format!("Invalid mod manifest at {}", path.display()))
 }
 fn version(v: &str) -> Result<[u32; 3]> {
@@ -393,6 +428,22 @@ fn installed_folders(
             .filter_entry(|e| e.depth() == 0 || !ignored_entry(e.file_name()))
         {
             let entry = item?;
+            // WalkDir skips symlink targets, while SMAPI can discover
+            // installations through them. Never follow a linked directory.
+            ensure!(
+                !entry.path_is_symlink(),
+                "Refusing link {}",
+                entry.path().display()
+            );
+            #[cfg(windows)]
+            if entry.file_type().is_dir() {
+                use std::os::windows::fs::MetadataExt;
+                ensure!(
+                    entry.metadata()?.file_attributes() & 0x400 == 0,
+                    "Refusing reparse point {}",
+                    entry.path().display()
+                );
+            }
             if !entry.file_name().eq_ignore_ascii_case("manifest.json") {
                 continue;
             }
@@ -526,7 +577,10 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
                 "Another mod uses Mods/{folder}"
             );
             ensure!(
-                version(&current.version)? <= version(target)?,
+                version(&current.version).with_context(|| format!(
+                    "Cannot compare the installed version of {name} at {}",
+                    path.display()
+                ))? <= version(target)?,
                 "{name} {} is newer than {target}. Refusing to downgrade.",
                 current.version
             );
@@ -920,6 +974,75 @@ mod tests {
         fs::write(dir.join("config.json"), br#"{"custom":true}"#).unwrap();
         fs::write(dir.join("unmanaged.json"), b"player data").unwrap();
         dir
+    }
+
+    #[test]
+    fn smapi_case_insensitive_manifest_keys_and_trimmed_id_are_adopted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        fs::write(dir.join("manifest.json"), br#"{ "uNIqueid": " MindMeltMax.ChangeFarmCaves ", "version": "1.1.0", "EntryDll":"ChangeFarmCaves.dll" }"#).unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+    }
+
+    #[test]
+    fn normalized_duplicate_and_unknown_versions_never_cause_a_second_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let path = dir.join("manifest.json");
+        for v in [
+            r#"{"MajorVersion":2,"MinorVersion":1,"PatchVersion":0}"#,
+            "null",
+            r#""1.2.3-rc1""#,
+        ] {
+            fs::write(
+                &path,
+                format!(r#"{{"uniqueId":"MindMeltMax.ChangeFarmCaves","version":{v}}}"#),
+            )
+            .unwrap();
+            assert!(plan(root, &pack).is_err(), "accepted version {v}");
+        }
+        let other = root.join("Mods/Alternate");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(
+            other.join("manifest.json"),
+            br#"{"UniqueID":" MindMeltMax.ChangeFarmCaves ","Version":"1.1.0"}"#,
+        )
+        .unwrap();
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("Multiple installations"));
+    }
+
+    #[test]
+    fn linked_mod_directory_is_not_silently_duplicated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let outside = root.join("elsewhere");
+        fs::rename(&dir, &outside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        #[cfg(windows)]
+        {
+            // Junctions don't require Developer Mode or admin rights.
+            let created=std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:MM_LINK -Target $env:MM_TARGET | Out-Null"])
+                .env("MM_LINK",&dir).env("MM_TARGET",&outside)
+                .status().unwrap();
+            assert!(created.success());
+        }
+        assert!(plan(root, &pack).is_err());
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
     }
 
     #[test]
