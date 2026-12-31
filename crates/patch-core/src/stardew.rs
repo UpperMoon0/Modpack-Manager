@@ -267,13 +267,166 @@ struct Manifest {
     #[serde(rename = "Version")]
     version: String,
 }
+// SMAPI uses BOM-aware .NET text reading, including Windows PowerShell's
+// UTF-16LE default. Only local manifests and settings use this compatibility path.
+fn local_json_text(raw: &[u8]) -> Result<String> {
+    match raw {
+        [0xff, 0xfe, 0, 0, rest @ ..] | [0, 0, 0xfe, 0xff, rest @ ..] => {
+            let (units, tail) = rest.as_chunks::<4>();
+            ensure!(tail.is_empty(), "Truncated UTF-32 JSON");
+            units
+                .iter()
+                .map(|&word| {
+                    let n = if raw[0] == 0xff {
+                        u32::from_le_bytes(word)
+                    } else {
+                        u32::from_be_bytes(word)
+                    };
+                    char::from_u32(n).context("Invalid UTF-32 JSON")
+                })
+                .collect()
+        }
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            let (units, tail) = rest.as_chunks::<2>();
+            ensure!(tail.is_empty(), "Truncated UTF-16 JSON");
+            let words = units.iter().map(|&word| {
+                if raw[0] == 0xff {
+                    u16::from_le_bytes(word)
+                } else {
+                    u16::from_be_bytes(word)
+                }
+            });
+            Ok(char::decode_utf16(words).collect::<Result<String, _>>()?)
+        }
+        _ => Ok(std::str::from_utf8(raw)?.to_owned()),
+    }
+}
+// Newtonsoft permits literal separators in strings even with comments or
+// trailing commas. JSON5 allows them only outside strings. Preserve comments
+// (including their line terminators) and already escaped characters.
+fn quote_separators(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains(['\u{2028}', '\u{2029}', '\n', '\r']) {
+        return raw.into();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut quote = None;
+    while let Some(ch) = chars.next() {
+        if let Some(end) = quote {
+            match ch {
+                '\r' => out.push_str("\\r"),
+                '\n' => out.push_str("\\n"),
+                '\u{2028}' => out.push_str("\\u2028"),
+                '\u{2029}' => out.push_str("\\u2029"),
+                '\\' => {
+                    out.push(ch);
+                    out.extend(chars.next());
+                }
+                _ => {
+                    out.push(ch);
+                    if ch == end {
+                        quote = None;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '/' if chars.next_if_eq(&'/').is_some() => {
+                out.push('/');
+                for c in chars.by_ref() {
+                    // Only CR and LF terminate a Newtonsoft line comment.
+                    out.push(if matches!(c, '\u{2028}' | '\u{2029}') {
+                        ' '
+                    } else {
+                        c
+                    });
+                    if matches!(c, '\r' | '\n') {
+                        break;
+                    }
+                }
+            }
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                out.push('*');
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    if c == '*' && chars.next_if_eq(&'/').is_some() {
+                        out.push('/');
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.into()
+}
 fn manifest(path: &Path) -> Result<Manifest> {
     ensure!(
         fs::metadata(path)?.len() < 1024 * 1024,
         "Oversized mod manifest"
     );
-    let text = fs::read_to_string(path)?;
-    json5::from_str(text.trim_start_matches('\u{feff}'))
+    let text = local_json_text(&fs::read(path)?)?;
+    // The SMAPI JSON reader binds fields case-insensitively and trims IDs.
+    // Preserve field order for repeated spellings. Keep pack verification
+    // strict: this compatibility parser is for local installs only.
+    struct LocalManifest;
+    impl<'de> serde::de::Visitor<'de> for LocalManifest {
+        type Value = Manifest;
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("a SMAPI manifest object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut fields: A,
+        ) -> Result<Manifest, A::Error> {
+            let mut id = String::new();
+            let mut version = String::new();
+            while let Some(key) = fields.next_key::<String>()? {
+                if key.eq_ignore_ascii_case("UniqueID") {
+                    id = fields.next_value::<String>()?.trim().to_owned();
+                } else if key.eq_ignore_ascii_case("Version") {
+                    // Unsupported versions (including legacy objects) still
+                    // identify the mod. Never silently install a second copy.
+                    version = fields
+                        .next_value::<Value>()?
+                        .as_str()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_owned();
+                } else {
+                    fields.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            Ok(Manifest { id, version })
+        }
+    }
+    let parse = |raw: &str| {
+        let raw = raw.trim_start_matches('\u{feff}');
+        // Standard JSON permits literal line and paragraph separators in
+        // strings. Use JSON5 only for extensions like comments and trailing commas.
+        let mut json = serde_json::Deserializer::from_str(raw);
+        if let Ok(parsed) = serde::Deserializer::deserialize_map(&mut json, LocalManifest) {
+            if json.end().is_ok() {
+                return Ok(parsed);
+            }
+        }
+        let normalized = quote_separators(raw);
+        let mut reader = json5::Deserializer::from_str(&normalized)?;
+        serde::Deserializer::deserialize_map(&mut reader, LocalManifest)
+    };
+    // SMAPI JsonHelper retries smart delimiters only after a parse error.
+    // Never rewrite punctuation in an otherwise valid JSON string.
+    parse(&text)
+        .or_else(|error| {
+            if text.contains(['“', '”']) {
+                parse(&text.replace(['“', '”'], "\""))
+            } else {
+                Err(error)
+            }
+        })
         .with_context(|| format!("Invalid mod manifest at {}", path.display()))
 }
 fn version(v: &str) -> Result<[u32; 3]> {
@@ -330,6 +483,104 @@ fn overlapping_folders(a: &Path, b: &Path) -> bool {
         || b.ancestors().any(|parent| same_folder(parent, a))
 }
 
+// Mirror SMAPI.Toolkit 4.5.2 ModScanner.GetModFolders, IsModSearchFolder
+// and IsRelevant. A wrapper with a non-ignored file stops recursive scanning.
+// Mods itself is always a search root, regardless of loose files there.
+fn ignored_entry(name: &std::ffi::OsStr) -> bool {
+    name.to_string_lossy().starts_with('.')
+        || [
+            "__folder_managed_by_vortex",
+            "__MACOSX",
+            "mcs",
+            "desktop.ini",
+            "Thumbs.db",
+        ]
+        .iter()
+        .any(|ignored| name.eq_ignore_ascii_case(ignored))
+}
+
+fn ignored_file(path: &Path) -> bool {
+    // FileInfo.Extension considers only the last suffix (.gz for .tar.gz).
+    path.extension().is_some_and(|ext| {
+        [
+            "doc", "docx", "md", "rtf", "txt", "bmp", "gif", "ico", "jpeg", "jpg", "png", "psd",
+            "tif", "xcf", "rar", "zip", "7z", "tar", "backup", "bak", "old", "url", "lnk",
+        ]
+        .iter()
+        .any(|x| ext.eq_ignore_ascii_case(x))
+    })
+}
+
+// Keep looking for misplaced manifests behind blocked wrappers to explain
+// those installs, but never descend into links. A link hiding a potential
+// active mod is ambiguous; an unrelated link in a mod's assets is not.
+fn local_manifests(mods: &Path) -> Result<Vec<(PathBuf, bool)>> {
+    let mut paths = Vec::new();
+    let mut pending = vec![(mods.to_owned(), true)];
+    while let Some((dir, reachable)) = pending.pop() {
+        let mut children = Vec::new();
+        let mut blocked = false;
+        let mut links = Vec::new();
+        for item in fs::read_dir(&dir)? {
+            let item = item?;
+            if ignored_entry(&item.file_name()) {
+                continue;
+            }
+            let path = item.path();
+            let kind = item.file_type()?;
+            #[cfg(windows)]
+            let linked = {
+                use std::os::windows::fs::MetadataExt;
+                item.metadata()?.file_attributes() & 0x400 != 0
+            };
+            #[cfg(not(windows))]
+            let linked = kind.is_symlink();
+            if kind.is_dir() || linked && path.is_dir() {
+                if linked {
+                    links.push(path);
+                } else {
+                    children.push(path);
+                }
+                continue;
+            }
+            if !ignored_file(&path) {
+                blocked = true;
+            }
+            if item.file_name().eq_ignore_ascii_case("manifest.json") && (!linked || reachable) {
+                paths.push((path, reachable && dir != mods));
+            }
+        }
+        let search = reachable && (dir == mods || !blocked);
+        if search {
+            if let Some(link) = links.first() {
+                anyhow::bail!("Cannot identify mods behind linked folder {}. Use a regular mod folder instead.",link.display());
+            }
+        }
+        pending.extend(children.into_iter().map(|p| (p, search)));
+    }
+    Ok(paths)
+}
+
+fn ensure_discoverable(mods: &Path, target: &Path) -> Result<()> {
+    for parent in target.ancestors().skip(1).take_while(|p| *p != mods) {
+        for item in fs::read_dir(parent)? {
+            let file = item?;
+            if file.file_type()?.is_dir() || ignored_entry(&file.file_name()) {
+                continue;
+            }
+            let path = file.path();
+            let ignored = ignored_file(&path);
+            ensure!(
+                ignored,
+                "SMAPI won't load {} because {} blocks scanning. Move the mod to its own folder directly under Mods.",
+                target.display(),
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 // A SMAPI UniqueID, not a manually chosen folder name, identifies a mod.
 // Update a single existing installation in place so configs and extra files
 // remain where the mod expects them. A true duplicate still needs intervention.
@@ -343,44 +594,46 @@ fn installed_folders(
     let mut all = Vec::new();
     if mods.exists() {
         ensure!(mods.is_dir(), "Mods must be a directory");
-        for item in walkdir::WalkDir::new(&mods)
-            .max_depth(12)
-            .into_iter()
-            .filter_entry(|e| !e.file_name().to_string_lossy().starts_with('.'))
-        {
-            let entry = item?;
-            if !entry.file_name().eq_ignore_ascii_case("manifest.json") {
-                continue;
-            }
-            let path = checked(root, entry.path().strip_prefix(root)?)?;
-            if let Ok(found) = manifest(&path) {
-                let dir = path.parent().context("Missing mod folder")?;
+        for (candidate, discoverable) in local_manifests(&mods)? {
+            let path = checked(root, candidate.strip_prefix(root)?)?;
+            let dir = path.parent().context("Missing mod folder")?;
+            if dir != mods {
                 all.push(dir.to_owned());
-                for (folder, id, ..) in pack.mods() {
-                    if found.id.eq_ignore_ascii_case(id) {
-                        let expected = Path::new("Mods").join(folder);
-                        ensure!(dir != mods, "Move {id} into a dedicated mod folder");
-                        // Do not create a second manifest with different casing.
-                        let standard =
-                            checked(root, &dir.strip_prefix(root)?.join("manifest.json"))?;
-                        ensure!(
-                            standard.is_file(),
-                            "Rename the manifest for {id} to manifest.json"
-                        );
-                        let actual = dir.strip_prefix(root)?.to_owned();
-                        ensure!(
-                            folders.insert(expected, actual).is_none(),
-                            "Multiple installations of {id} exist. Keep just one mod folder."
-                        );
-                    }
+            }
+            // A locked, unreadable or oversized active manifest has unknown
+            // identity. Never assume absence and create a second install.
+            let found = match manifest(&path) {
+                Ok(value) => value,
+                Err(_) if !discoverable => continue,
+                Err(e) => {
+                    return Err(e).with_context(|| {
+                        format!("Cannot identify Stardew mod at {}", path.display())
+                    })
                 }
-                if install_loader {
-                    for (folder, id) in BUNDLED {
-                        if found.id.eq_ignore_ascii_case(id) {
-                            ensure!(same_folder(dir, &mods.join(folder)),
+            };
+            for (folder, id, ..) in pack.mods() {
+                if found.id.eq_ignore_ascii_case(id) {
+                    let expected = Path::new("Mods").join(folder);
+                    ensure!(dir != mods, "Move {id} into a dedicated mod folder");
+                    // Do not create a second manifest with different casing.
+                    let standard = checked(root, &dir.strip_prefix(root)?.join("manifest.json"))?;
+                    ensure!(
+                        standard.is_file(),
+                        "Rename the manifest for {id} to manifest.json"
+                    );
+                    let actual = dir.strip_prefix(root)?.to_owned();
+                    ensure!(
+                        folders.insert(expected, actual).is_none(),
+                        "Multiple installations of {id} exist. Keep just one mod folder."
+                    );
+                }
+            }
+            if install_loader {
+                for (folder, id) in BUNDLED {
+                    if found.id.eq_ignore_ascii_case(id) {
+                        ensure!(same_folder(dir, &mods.join(folder)),
                                 "{id} is already installed in {}. Move it to Mods/{folder} to avoid duplicates.",
                                 path.display());
-                        }
                     }
                 }
             }
@@ -391,17 +644,23 @@ fn installed_folders(
         let canonical = checked(root, &expected)?;
         let actual = folders.entry(expected.clone()).or_insert(expected);
         let target = checked(root, actual)?;
-        if !same_folder(&target, &canonical) {
-            // Disallow adopting into a parent/child of any other installed mod.
-            for other in &all {
-                if !same_folder(&target, other) {
-                    ensure!(
-                        !overlapping_folders(&target, other),
-                        "Overlapping mod folders at {}",
-                        target.display()
-                    );
-                }
+        ensure!(
+            !ignored_entry(folder.as_ref()),
+            "SMAPI ignores Mods/{folder}"
+        );
+        // Even a canonical install must not turn a collection into a single
+        // mod that hides an existing child from SMAPI.
+        for other in &all {
+            if !same_folder(&target, other) {
+                ensure!(
+                    !overlapping_folders(&target, other),
+                    "Overlapping mod folders at {}",
+                    target.display()
+                );
             }
+        }
+        if !same_folder(&target, &canonical) {
+            ensure_discoverable(&mods, &target)?;
             // Never repurpose another managed mod's intended destination.
             for (other, ..) in pack.mods() {
                 let reserved = mods.join(other);
@@ -437,6 +696,54 @@ fn installed_path(rel: &Path, folders: &BTreeMap<PathBuf, PathBuf>) -> PathBuf {
     rel.to_owned()
 }
 
+// On case-sensitive disks SMAPI can still resolve assets case-insensitively.
+// Refuse aliases before staging; never create a second spelling and let
+// enumeration order decide which config, content file or manifest loads.
+#[derive(Default)]
+struct SpellingIndex(BTreeMap<PathBuf, BTreeMap<String, Vec<std::ffi::OsString>>>);
+impl SpellingIndex {
+    fn check(&mut self, root: &Path, rel: &Path) -> Result<()> {
+        if !rel.starts_with("Mods") {
+            return Ok(());
+        }
+        let mut parent = root.to_path_buf();
+        for part in rel.iter() {
+            let entries = match self.0.entry(parent.clone()) {
+                std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    let mut names = BTreeMap::<String, Vec<_>>::new();
+                    if parent.try_exists()? {
+                        for member in fs::read_dir(&parent)? {
+                            let name = member?.file_name();
+                            names
+                                .entry(name.to_string_lossy().to_lowercase())
+                                .or_default()
+                                .push(name);
+                        }
+                    }
+                    e.insert(names)
+                }
+            };
+            let key = part.to_string_lossy().to_lowercase();
+            let path = parent.join(part);
+            if let Some(names) = entries.get(&key) {
+                ensure!(
+                    names.len() == 1
+                        && (names[0] == part || same_folder(&path, &parent.join(&names[0]))),
+                    "Ambiguous letter casing for {}. Check names in {} before repairing.",
+                    path.display(),
+                    parent.display()
+                );
+            } else {
+                // Also reserve planned names for the rest of this review.
+                entries.insert(key, vec![part.to_owned()]);
+            }
+            parent = path;
+        }
+        Ok(())
+    }
+}
+
 fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     validate(root)?;
     let installed = platform::loader_version(root)?;
@@ -452,6 +759,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         require_runtime_files(root)?;
     }
     let folders = installed_folders(root, pack, install_loader)?;
+    let mut spellings = SpellingIndex::default();
 
     let mut components = vec![Component {
         name: "SMAPI".into(),
@@ -466,7 +774,9 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     for (i, (folder, id, name)) in pack.mods().enumerate() {
         let target = pack.versions[i + 1].as_str();
         let canonical = Path::new("Mods").join(folder).join("manifest.json");
-        let path = checked(root, &installed_path(&canonical, &folders))?;
+        let rel = installed_path(&canonical, &folders);
+        let path = checked(root, &rel)?;
+        spellings.check(root, &rel)?;
         let installed = if path.exists() {
             let current = manifest(&path)?;
             ensure!(
@@ -474,7 +784,10 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
                 "Another mod uses Mods/{folder}"
             );
             ensure!(
-                version(&current.version)? <= version(target)?,
+                version(&current.version).with_context(|| format!(
+                    "Cannot compare the installed version of {name} at {}",
+                    path.display()
+                ))? <= version(target)?,
                 "{name} {} is newer than {target}. Refusing to downgrade.",
                 current.version
             );
@@ -503,6 +816,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
     for (canonical, mut bytes) in payload(install_loader, root, pack)? {
         let rel = installed_path(&canonical, &folders);
         let path = checked(root, &rel)?;
+        spellings.check(root, &rel)?;
         let previous = if path.exists() {
             ensure!(
                 path.is_file() && path.metadata()?.len() <= 64000000,
@@ -515,8 +829,9 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         };
         if canonical == Path::new("Mods").join(ART).join("config.json") {
             if let Some(old) = &previous {
-                let mut cfg: Value =
-                    serde_json::from_slice(old).context("Cannot safely merge portrait settings")?;
+                let text = local_json_text(old).context("Cannot decode portrait settings")?;
+                let mut cfg: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                    .context("Cannot safely merge portrait settings")?;
                 ensure!(cfg.is_object(), "Invalid portrait settings");
                 if cfg["Penny"] == "disabled" && cfg["EnableMod"] == "true" {
                     continue;
@@ -529,6 +844,7 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
         // Preserve local settings when adopting a manually installed mod.
         // The portraits patch above still merges its required keys.
         if rel != canonical
+            && canonical.components().count()==3 // Mods/<mod>/config.json, never assets/config.json
             && canonical
                 .file_name()
                 .is_some_and(|name| name.eq_ignore_ascii_case("config.json"))
@@ -800,6 +1116,10 @@ mod tests {
                 br#"{"UniqueID":"MindMeltMax.ChangeFarmCaves","Version":"1.1.1"}"#,
             ),
             ("Mods/ChangeFarmCaves/ChangeFarmCaves.dll", b"new dll"),
+            (
+                "Mods/ChangeFarmCaves/assets/config.json",
+                b"new shipped asset",
+            ),
             ("Mods/ChangeFarmCaves/config.json", br#"{"custom":false}"#),
         ];
         let (archive, local_index) = indexed_asset_archive(assets);
@@ -871,6 +1191,389 @@ mod tests {
     }
 
     #[test]
+    fn smapi_case_insensitive_manifest_keys_and_trimmed_id_are_adopted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        fs::write(dir.join("manifest.json"), br#"{ "uNIqueid": " MindMeltMax.ChangeFarmCaves ", "version": "1.1.0", "EntryDll":"ChangeFarmCaves.dll" }"#).unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+    }
+
+    #[test]
+    fn normalized_duplicate_and_unknown_versions_never_cause_a_second_install() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let path = dir.join("manifest.json");
+        for v in [
+            r#"{"MajorVersion":2,"MinorVersion":1,"PatchVersion":0}"#,
+            "null",
+            r#""1.2.3-rc1""#,
+        ] {
+            fs::write(
+                &path,
+                format!(r#"{{"uniqueId":"MindMeltMax.ChangeFarmCaves","version":{v}}}"#),
+            )
+            .unwrap();
+            assert!(plan(root, &pack).is_err(), "accepted version {v}");
+        }
+        let other = root.join("Mods/Alternate");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(
+            other.join("manifest.json"),
+            br#"{"UniqueID":" MindMeltMax.ChangeFarmCaves ","Version":"1.1.0"}"#,
+        )
+        .unwrap();
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("Multiple installations"));
+    }
+
+    #[test]
+    fn linked_mod_directory_is_not_silently_duplicated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let outside = root.join("elsewhere");
+        fs::rename(&dir, &outside).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, &dir).unwrap();
+        #[cfg(windows)]
+        {
+            // Junctions don't require Developer Mode or admin rights.
+            let created=std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; New-Item -ItemType Junction -Path $env:MM_LINK -Target $env:MM_TARGET | Out-Null"])
+                .env("MM_LINK",&dir).env("MM_TARGET",&outside)
+                .status().unwrap();
+            assert!(created.success());
+        }
+        assert!(plan(root, &pack).is_err());
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
+        // Once its parent is an unrelated mod, the same link is an
+        // asset, not an installation that SMAPI will search.
+        fs::write(
+            dir.parent().unwrap().join("manifest.json"),
+            br#"{"UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert!(review.components[1].installed.is_none());
+    }
+
+    #[test]
+    fn utf16_and_utf32_installations_are_not_duplicated() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let path = dir.join("manifest.json");
+        let text = format!("\u{feff}{}", fs::read_to_string(&path).unwrap());
+        for bytes in [
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+            text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+            text.chars()
+                .flat_map(|x| (x as u32).to_le_bytes())
+                .collect(),
+            text.chars()
+                .flat_map(|x| (x as u32).to_be_bytes())
+                .collect(),
+        ] {
+            fs::write(&path, bytes).unwrap();
+            let review = plan(root, &pack).unwrap();
+            assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        }
+    }
+
+    #[test]
+    fn smapi_typographic_quote_fallback_protects_newer_and_custom_installs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let file = dir.join("manifest.json");
+        let original = fs::read_to_string(&file)
+            .unwrap()
+            .replace("\"UniqueID\"", "“UniqueID”");
+        fs::write(&file, &original).unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        fs::write(&file, original.replace("1.1.0", "1.1.2")).unwrap();
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("downgrade"));
+        assert!(apply(root, &review.fingerprint, &pack).is_err());
+        fs::write(
+            &file,
+            r#"{"Name":"Keep “me”","UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert_eq!(manifest(&file).unwrap().id, "Other.Mod");
+    }
+
+    #[test]
+    fn uncertain_active_identity_blocks_review_and_apply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let review = plan(root, &pack).unwrap();
+        let dir = install_nested_fixture(root, "1.1.0");
+        let file = dir.join("manifest.json");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _lock = File::options()
+                .read(true)
+                .share_mode(0)
+                .open(&file)
+                .unwrap();
+            assert!(plan(root, &pack).is_err());
+            assert!(apply(root, &review.fingerprint, &pack).is_err());
+        }
+        let mut bytes = fs::read(&file).unwrap();
+        bytes.resize(1024 * 1024, b' ');
+        fs::write(&file, bytes).unwrap();
+        assert!(plan(root, &pack).is_err());
+        assert!(apply(root, &review.fingerprint, &pack).is_err());
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
+    }
+
+    #[test]
+    fn case_variant_manifest_never_hides_an_unrelated_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let review = plan(root, &pack).unwrap();
+        let dir = root.join("Mods/ChangeFarmCaves");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("Manifest.json"),
+            br#"{"UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        fs::write(dir.join("config.json"), b"keep me").unwrap();
+        assert!(plan(root, &pack).is_err());
+        assert!(apply(root, &review.fingerprint, &pack).is_err());
+        assert_eq!(fs::read(dir.join("config.json")).unwrap(), b"keep me");
+    }
+
+    #[test]
+    fn nested_payload_aliases_follow_disk_semantics() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        let review = plan(root, &pack).unwrap();
+        fs::rename(dir.join("config.json"), dir.join("TempName")).unwrap();
+        fs::rename(dir.join("TempName"), dir.join("Config.json")).unwrap();
+        fs::create_dir(dir.join("Assets")).unwrap();
+        let nested = dir.strip_prefix(root).unwrap().join("assets/skin.png");
+        assert_eq!(
+            SpellingIndex::default().check(root, &nested).is_ok(),
+            dir.join("assets").exists()
+        );
+        if !dir.join("config.json").exists() {
+            assert!(plan(root, &pack).is_err());
+            assert!(apply(root, &review.fingerprint, &pack).is_err());
+            assert!(!dir.join("config.json").exists());
+        } else {
+            apply(root, &review.fingerprint, &pack).unwrap();
+        }
+        assert_eq!(
+            fs::read(dir.join("Config.json")).unwrap(),
+            br#"{"custom":true}"#
+        );
+    }
+
+    #[test]
+    fn nested_asset_named_config_is_repaired_but_root_preferences_survive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = install_nested_fixture(root, "1.1.0");
+        fs::create_dir_all(dir.join("assets")).unwrap();
+        fs::write(dir.join("assets/config.json"), b"stale").unwrap();
+        let review = plan(root, &pack).unwrap();
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(
+            fs::read(dir.join("assets/config.json")).unwrap(),
+            b"new shipped asset"
+        );
+        assert_eq!(
+            fs::read(dir.join("config.json")).unwrap(),
+            br#"{"custom":true}"#
+        );
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+    }
+
+    #[test]
+    fn literal_json_unicode_separators_do_not_block_unrelated_installations() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let dir = root.join("Mods/Other");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"),"{\"UniqueID\":\"Other.Mod\",\"Version\":\"1.0.0\",\"Description\":\"a\u{2028}b\u{2029}c\"}").unwrap();
+        assert!(plan(root, &pack).is_ok());
+        let custom="{/* editor's \"quoted\" note */ \"UniqueID\":\"Other.Mod\", // \"label\"\n\"Version\":\"1.0.0\", \"Description\":\"a\u{2028}b\u{2029}c\",}";
+        fs::write(dir.join("manifest.json"), custom).unwrap();
+        assert!(plan(root, &pack).is_ok());
+        let another="{\"UniqueID\":\"MindMeltMax.ChangeFarmCaves\",\"Version\":\"9.0.0\", // text\u{2028}\"UniqueID\":\"Other.Mod\",\n\"Description\":\"first\r\nsecond\"}";
+        fs::write(dir.join("manifest.json"), another).unwrap();
+        assert_eq!(
+            manifest(&dir.join("manifest.json")).unwrap().id,
+            "MindMeltMax.ChangeFarmCaves"
+        );
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("downgrade"));
+    }
+
+    #[test]
+    fn adopted_portrait_config_with_bom_retains_player_choices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut pack = mod_fixture(root);
+        pack.entries = vec![(ART.into(), "OhoDavi.SDVAnimeP".into(), "Portraits".into())];
+        let config = format!("Mods/{ART}/config.json");
+        let manifest = format!("Mods/{ART}/manifest.json");
+        let meta = br#"{"UniqueID":"OhoDavi.SDVAnimeP","Version":"1.1.1"}"#;
+        let (archive, index) = indexed_asset_archive(&[
+            (&manifest, meta),
+            (&config, br#"{"Penny":"disabled","EnableMod":"true"}"#),
+        ]);
+        pack.archive = std::sync::Arc::new(archive);
+        pack.local_index = index;
+        let dir = root.join("Mods/MyMods/Portraits");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("manifest.json"), meta).unwrap();
+        let file = dir.join("config.json");
+        let text = "\u{feff}{\"Penny\":\"enabled\",\"Alex\":\"disabled\"}";
+        for bytes in [
+            text.as_bytes().to_vec(),
+            text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        ] {
+            fs::write(&file, &bytes).unwrap();
+            let review = plan(root, &pack).unwrap();
+            let result = apply(root, &review.fingerprint, &pack).unwrap();
+            assert_eq!(
+                fs::read(
+                    result
+                        .backup
+                        .unwrap()
+                        .join(file.strip_prefix(root).unwrap())
+                )
+                .unwrap(),
+                bytes
+            );
+            let value: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({"Penny":"disabled","Alex":"disabled","EnableMod":"true"})
+            );
+            assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        }
+    }
+
+    #[test]
+    fn wrapper_with_load_blocking_file_never_receives_a_repair() {
+        for name in ["config.json", "old.dll", "manifest.json", "package.tar.gz"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let pack = mod_fixture(root);
+            let dir = install_nested_fixture(root, "1.1.0");
+            let wrapper = dir.parent().unwrap();
+            fs::write(wrapper.join("README.TXT"), b"help").unwrap();
+            fs::write(wrapper.join("__folder_managed_by_vortex"), b"ok").unwrap();
+            let review = plan(root, &pack).unwrap();
+            fs::write(wrapper.join(name), b"leftover").unwrap();
+            assert!(plan(root, &pack).is_err(), "accepted {name}");
+            assert!(apply(root, &review.fingerprint, &pack).is_err());
+            assert_eq!(
+                fs::read(dir.join("ChangeFarmCaves.dll")).unwrap(),
+                b"old dll"
+            );
+        }
+    }
+
+    #[test]
+    fn ignored_folders_are_not_active_copies_or_repair_targets() {
+        for name in [
+            ".disabled",
+            "__MACOSX",
+            "mcs",
+            "__folder_managed_by_vortex",
+            "Thumbs.db",
+            "DESKTOP.INI",
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            let pack = mod_fixture(root);
+            let original = install_nested_fixture(root, "1.1.0");
+            let ignored = root.join("Mods").join(name);
+            fs::rename(original.parent().unwrap(), &ignored).unwrap();
+            let review = plan(root, &pack).unwrap();
+            assert!(review.components[1].installed.is_none(), "{name}");
+            apply(root, &review.fingerprint, &pack).unwrap();
+            assert_eq!(
+                fs::read(ignored.join("ChangeFarmCaves/ChangeFarmCaves.dll")).unwrap(),
+                b"old dll"
+            );
+            assert_eq!(
+                fs::read(root.join("Mods/ChangeFarmCaves/ChangeFarmCaves.dll")).unwrap(),
+                b"new dll"
+            );
+            assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        }
+    }
+
+    #[test]
+    fn canonical_install_must_not_hide_a_child_mod() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let child = root.join("Mods/ChangeFarmCaves/OtherMod");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(
+            child.join("manifest.json"),
+            br#"{"UniqueID":"Other.Mod","Version":"1.0.0"}"#,
+        )
+        .unwrap();
+        assert!(plan(root, &pack).is_err());
+        assert!(!root.join("Mods/ChangeFarmCaves/manifest.json").exists());
+    }
+
+    #[test]
+    fn discover_deep_install_instead_of_duplicating_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let pack = mod_fixture(root);
+        let original = install_nested_fixture(root, "1.1.0");
+        let deep = root.join("Mods/a/b/c/d/e/f/g/h/i/j/k/l/mod");
+        fs::create_dir_all(deep.parent().unwrap()).unwrap();
+        fs::rename(original, &deep).unwrap();
+        let review = plan(root, &pack).unwrap();
+        assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(
+            fs::read(deep.join("ChangeFarmCaves.dll")).unwrap(),
+            b"new dll"
+        );
+        assert!(!root.join("Mods/ChangeFarmCaves").exists());
+    }
+
+    #[test]
     fn nested_manual_mod_is_repaired_in_place_without_losing_config() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -878,7 +1581,7 @@ mod tests {
         let dir = install_nested_fixture(root, "1.1.0");
         let review = plan(root, &pack).unwrap();
         assert_eq!(review.components[1].installed.as_deref(), Some("1.1.0"));
-        assert_eq!(review.components[1].changes, 2);
+        assert_eq!(review.components[1].changes, 3);
         let applied = apply(root, &review.fingerprint, &pack).unwrap();
         assert_eq!(
             manifest(&dir.join("manifest.json")).unwrap().version,
