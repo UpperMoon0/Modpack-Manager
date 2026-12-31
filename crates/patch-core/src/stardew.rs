@@ -272,10 +272,11 @@ struct Manifest {
 fn local_json_text(raw: &[u8]) -> Result<String> {
     match raw {
         [0xff, 0xfe, 0, 0, rest @ ..] | [0, 0, 0xfe, 0xff, rest @ ..] => {
-            ensure!(rest.len() % 4 == 0, "Truncated UTF-32 JSON");
-            rest.chunks_exact(4)
-                .map(|chunk| {
-                    let word = chunk.try_into()?;
+            let (units, tail) = rest.as_chunks::<4>();
+            ensure!(tail.is_empty(), "Truncated UTF-32 JSON");
+            units
+                .iter()
+                .map(|&word| {
                     let n = if raw[0] == 0xff {
                         u32::from_le_bytes(word)
                     } else {
@@ -286,9 +287,9 @@ fn local_json_text(raw: &[u8]) -> Result<String> {
                 .collect()
         }
         [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
-            ensure!(rest.len() % 2 == 0, "Truncated UTF-16 JSON");
-            let words = rest.chunks_exact(2).map(|chunk| {
-                let word = [chunk[0], chunk[1]];
+            let (units, tail) = rest.as_chunks::<2>();
+            ensure!(tail.is_empty(), "Truncated UTF-16 JSON");
+            let words = units.iter().map(|&word| {
                 if raw[0] == 0xff {
                     u16::from_le_bytes(word)
                 } else {
