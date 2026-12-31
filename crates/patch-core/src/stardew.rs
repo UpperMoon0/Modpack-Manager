@@ -300,6 +300,61 @@ fn manifest_text(raw: &[u8]) -> Result<String> {
         _ => Ok(std::str::from_utf8(raw)?.to_owned()),
     }
 }
+// Newtonsoft permits literal separators in strings even with comments or
+// trailing commas. JSON5 allows them only outside strings. Preserve comments
+// (including their line terminators) and already escaped characters.
+fn quote_separators(raw: &str) -> std::borrow::Cow<'_, str> {
+    if !raw.contains(['\u{2028}', '\u{2029}']) {
+        return raw.into();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut quote = None;
+    while let Some(ch) = chars.next() {
+        if let Some(end) = quote {
+            match ch {
+                '\u{2028}' => out.push_str("\\u2028"),
+                '\u{2029}' => out.push_str("\\u2029"),
+                '\\' => {
+                    out.push(ch);
+                    out.extend(chars.next());
+                }
+                _ => {
+                    out.push(ch);
+                    if ch == end {
+                        quote = None;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+        match ch {
+            '"' | '\'' => quote = Some(ch),
+            '/' if chars.next_if_eq(&'/').is_some() => {
+                out.push('/');
+                for c in chars.by_ref() {
+                    out.push(c);
+                    if matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                        break;
+                    }
+                }
+            }
+            '/' if chars.next_if_eq(&'*').is_some() => {
+                out.push('*');
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    if c == '*' && chars.next_if_eq(&'/').is_some() {
+                        out.push('/');
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.into()
+}
 fn manifest(path: &Path) -> Result<Manifest> {
     ensure!(
         fs::metadata(path)?.len() < 1024 * 1024,
@@ -350,7 +405,8 @@ fn manifest(path: &Path) -> Result<Manifest> {
                 return Ok(parsed);
             }
         }
-        let mut reader = json5::Deserializer::from_str(raw)?;
+        let normalized = quote_separators(raw);
+        let mut reader = json5::Deserializer::from_str(&normalized)?;
         serde::Deserializer::deserialize_map(&mut reader, LocalManifest)
     };
     // SMAPI JsonHelper retries smart delimiters only after a parse error.
@@ -1359,6 +1415,9 @@ mod tests {
         let dir = root.join("Mods/Other");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("manifest.json"),"{\"UniqueID\":\"Other.Mod\",\"Version\":\"1.0.0\",\"Description\":\"a\u{2028}b\u{2029}c\"}").unwrap();
+        assert!(plan(root, &pack).is_ok());
+        let custom="{/* editor's \"quoted\" note */ \"UniqueID\":\"Other.Mod\", // \"label\"\n\"Version\":\"1.0.0\", \"Description\":\"a\u{2028}b\u{2029}c\",}";
+        fs::write(dir.join("manifest.json"), custom).unwrap();
         assert!(plan(root, &pack).is_ok());
     }
 
