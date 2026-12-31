@@ -230,6 +230,25 @@ fn payload(loader: bool, root: &Path, pack: &Pack) -> Result<Files> {
             found.id == id && found.version == pack.versions[i + 1],
             "Wrong mod or version in {folder}"
         );
+        if !pack.managed_history.is_empty() {
+            let prefix = Path::new("Mods").join(folder);
+            let mut files = BTreeMap::new();
+            for (path, data) in &result {
+                if let Ok(rel) = path.strip_prefix(&prefix) {
+                    files.insert(
+                        rel.to_str().context("Non-UTF-8 path")?.replace('\\', "/"),
+                        hash(data),
+                    );
+                }
+            }
+            let tree = retirement::digest(&files, false);
+            ensure!(
+                pack.managed_history
+                    .iter()
+                    .any(|b| b.id == id && b.version == found.version && b.tree_sha256 == tree),
+                "Published files for {id} do not match the managed history"
+            );
+        }
     }
     if loader {
         let bytes = pack.installer.as_slice();
@@ -860,6 +879,13 @@ fn inspect(root: &Path, pack: &Pack) -> Result<(StardewPlan, Changes)> {
             None
         };
         if canonical == Path::new("Mods").join(ART).join("config.json") {
+            if !pack
+                .mods()
+                .any(|(_, id, _)| id == "NsTut.PennyPortraitOverride")
+            {
+                // No override to reconcile: leave the player's settings alone.
+                continue;
+            }
             if let Some(old) = &previous {
                 let text = local_json_text(old).context("Cannot decode portrait settings")?;
                 let mut cfg: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
@@ -1228,6 +1254,15 @@ mod tests {
             version: pack.versions[1].clone(),
             tree_sha256: hex::encode(tree.finalize()),
         });
+        assert_eq!(plan(root, &pack).unwrap().changes, 0);
+        let mut unmatched = pack.managed_history[0].clone();
+        unmatched.tree_sha256 = "0".repeat(64);
+        let original = std::mem::replace(&mut pack.managed_history[0], unmatched);
+        assert!(plan(root, &pack)
+            .unwrap_err()
+            .to_string()
+            .contains("managed history"));
+        pack.managed_history.push(original);
         assert_eq!(plan(root, &pack).unwrap().changes, 0);
         pack.entries.clear();
         pack.versions.truncate(1);
@@ -1617,6 +1652,26 @@ mod tests {
         fs::write(dir.join("manifest.json"), meta).unwrap();
         let file = dir.join("config.json");
         let text = "\u{feff}{\"Penny\":\"enabled\",\"Alex\":\"disabled\"}";
+        fs::write(&file, text).unwrap();
+        let review = plan(root, &pack).unwrap();
+        apply(root, &review.fingerprint, &pack).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), text.as_bytes());
+        pack.entries.push((
+            "[CP] Penny Modified".into(),
+            "NsTut.PennyPortraitOverride".into(),
+            "Penny portraits & sprites".into(),
+        ));
+        pack.versions.push("1.1.1".into());
+        let (archive, index) = indexed_asset_archive(&[
+            (&manifest, meta),
+            (&config, br#"{"Penny":"disabled","EnableMod":"true"}"#),
+            (
+                "Mods/[CP] Penny Modified/manifest.json",
+                br#"{"UniqueID":"NsTut.PennyPortraitOverride","Version":"1.1.1"}"#,
+            ),
+        ]);
+        pack.archive = std::sync::Arc::new(archive);
+        pack.local_index = index;
         for bytes in [
             text.as_bytes().to_vec(),
             text.encode_utf16().flat_map(u16::to_le_bytes).collect(),

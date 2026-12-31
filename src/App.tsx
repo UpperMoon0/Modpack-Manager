@@ -383,7 +383,9 @@ export default function App() {
     }
     const review=await invoke<Review>("stardew_pack",{root:job.root,expected:null});
     if(review.version!==job.version || !review.fingerprint)throw new Error("Release changed. Check this pack again.");
-    plans.push({...job,count:review.changes,fingerprint:review.fingerprint,notes:review.components.map(c=>c.name+" · "+(c.installed??"Missing")+(c.target==="Keep"?"":" → "+c.target))});
+    plans.push({...job,count:review.changes,fingerprint:review.fingerprint,
+     removals:review.removals?.map(r=>r.id+" "+r.version+" ("+r.files+" files): "+r.folder),
+     notes:review.components.map(c=>c.name+" · "+(c.installed??"Missing")+(c.target==="Keep"?"":" → "+c.target))});
    }
    setJobs(plans);setBatch("review");
   }catch(e){setReviewError("Could not prepare updates. "+errorMessage(e));setBatch("idle");}
@@ -408,7 +410,7 @@ export default function App() {
       const updated={root,version:data.version,launcher:data.launcher,logistics:logistics?.target ?? null,
        components:data.components.map(c=>({name:c.name,version:c.target==="Keep"?c.installed:c.target}))};
       currentFarms=currentFarms.map(f=>rootKey(f.root)===rootKey(root)?updated:f);
-      log(root,"Updated Portraits & Logistics","success",data.changes+" files changed.",data.backup,game);
+      log(root,"Updated Portraits & Logistics","success",data.changes+" files changed."+(job.removals?.length?" Retired to backup: "+job.removals.join("; "):""),data.backup,game);
       recordCommittedFarms(currentFarms);
      }catch(e){log(root,"Stardew update failed","error",errorMessage(e),null,game);setError(errorMessage(e));break;}
      finally{finishOperation();}
@@ -515,7 +517,9 @@ export default function App() {
      {batch==="checking" && <div className="panel" role="status">Checking files before updating…<progress/></div>}
      {(batch==="review" || jobs.length>1) && <div className="panel">
       {batch==="review" ? <h2>Review updates</h2> : <h2>Up next</h2>}
-      {jobs.slice(batch==="running"?1:0).map(job=><div className="dataLine" key={job.game+job.root}><div><strong>{games[job.game].pack} · {job.version}</strong><code>{job.root}</code><details><summary>{job.count} changes</summary>{job.notes?.map((note,i)=><p key={i}>{note}</p>)}</details></div>
+      {jobs.slice(batch==="running"?1:0).map(job=><div className="dataLine" key={job.game+job.root}><div><strong>{games[job.game].pack} · {job.version}</strong><code>{job.root}</code>
+       {job.removals?.map(r=><p key={r}>Remove and back up with settings: {r}</p>)}
+       <details><summary>{job.count} changes</summary>{job.notes?.map((note,i)=><p key={i}>{note}</p>)}</details></div>
        {batch==="review" && <button className="textButton" onClick={()=>{setJobs(j=>j.filter(x=>x!==job));if(jobs.length===1)setBatch("idle");}}>Remove</button>}</div>)}
       {batch==="review"?<><p>Close the affected games before applying changes. Replaced files are backed up.</p>
        <div className="actions"><button className="secondary" onClick={()=>{setBatch("idle");setJobs([]);}}>Cancel</button>

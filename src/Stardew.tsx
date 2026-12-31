@@ -200,7 +200,8 @@ export function StardewWizard({ initial, linking, busy, setValidating, begin, en
         <ul>{review.removals.map(r => <li key={r.folder}>{r.id} {r.version} ({r.files} files)<code>{r.folder}</code></li>)}</ul>
       </div>}
       <p>{linking && review.changes ? "Some files need attention. Review changes from your library when you’re ready." : review.changes ? `${review.changes} files will change. Replaced files are backed up outside Mods.` : "All managed files match this release."}</p>
-      <p className="muted">The Penny patch handles portraits and sprites. OhoDavi’s Penny option stays disabled.</p></>}
+      {["OhoDavi portraits","Penny portraits & sprites"].every(name => review.components.some(c => c.name === name)) &&
+        <p className="muted">The Penny patch handles portraits and sprites. OhoDavi’s Penny option stays disabled.</p>}</>}
     {pending && <p role="status">{pending}</p>}
     <div className="dialogActions"><button className="textButton" disabled={!!pending} onClick={() => { if (review) { setReview(undefined); setError(""); } else back(); }}>{initial && !review ? "Cancel" : "Back"}</button>
       <button className="primary" disabled={busy || !!pending || !paths.root || !!(linking && initial && rootKey(initial.root)===rootKey(paths.root))} onClick={() => void run()}>

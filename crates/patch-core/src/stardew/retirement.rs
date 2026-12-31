@@ -55,7 +55,7 @@ pub struct Removal {
 
 // Paths come only from the local scanner, never from the catalog. Hash
 // sorted UTF-8 relative names, NUL and 64 ASCII digest bytes per file.
-fn digest(files: &BTreeMap<String, String>, include_config: bool) -> String {
+pub(super) fn digest(files: &BTreeMap<String, String>, include_config: bool) -> String {
     let mut result = Sha256::new();
     for (name, sha) in files {
         if !include_config && name.eq_ignore_ascii_case("config.json") {
